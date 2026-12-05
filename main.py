@@ -415,13 +415,13 @@ class Plugin:
         - 快速部分整体包一个 2 秒超时兜底，万一某个清理卡住也不会拖住卸载
         - 子进程被 kill 后由系统回收，不需要我们等它
 
-        ⚠️ 系统配置还原（删配置文件 + 重启 WirePlumber）**不能放进那 2 秒**：
-        `systemctl --user restart wireplumber` 正常要 1~3 秒，慢的时候更久。
-        如果被超时打断，会出现「文件删了但没重启」的半完成状态 ——
-        磁盘上是干净的，运行中的进程还抱着旧配置，用户看到的现象就是
-        「我卸载了但它还在当音箱」，等于没修好。
+        ⚠️ 这里**刻意不动任何系统配置**（不删配置文件、不改 BlueZ 属性、
+        不断开设备）。理由见 _do_unload 里的说明：插件的配置片段只影响
+        「音质/音量/路由」这些调优，删不删都改变不了「Deck 能不能当音箱」——
+        那是 SteamOS 自带的 a2dp_sink 角色决定的。
 
-        所以拆成两段：先做快速清理（有超时保护），再做配置还原（单独给足时间）。
+        早期版本曾在这里断开所有已连接设备，那是个错误：它会把用户自己
+        连着的蓝牙耳机一起断掉，而收益为零。
         """
         try:
             await asyncio.wait_for(self._do_unload(), timeout=2.0)
@@ -430,13 +430,6 @@ class Plugin:
         except Exception as e:  # noqa: BLE001
             self._log("卸载清理异常：%s" % e)
 
-        # 配置还原单独走，给足时间，且失败也不影响卸载完成。
-        try:
-            await asyncio.wait_for(self._restore_system_config(), timeout=25.0)
-        except asyncio.TimeoutError:
-            self._log("卸载时还原系统配置超时（文件可能已删，重启后生效）")
-        except Exception as e:  # noqa: BLE001
-            self._log("卸载时还原系统配置异常：%s" % e)
 
     async def _do_unload(self):
         self._log("插件卸载")
@@ -468,93 +461,15 @@ class Plugin:
                 await self.bz.stop_agent(quick=True)
             except Exception:
                 pass
-        # 注意：系统配置还原不在这里做，见 _unload 的说明 —— 它需要
-        # 重启 WirePlumber（1~3 秒），放进这个 2 秒超时里会被打断，
-        # 留下「文件删了但没重启」的半完成状态。
-
-    async def _restore_system_config(self):
-        """卸载时把插件对系统的改动还原回去。
-
-        真机测试（PR #1206, nicholasyoannou）反馈「禁用插件后手机还能放歌」。
-        查证后发现**这不是插件造成的** —— SteamOS 3.7+ 自带的 WirePlumber
-        默认就含 `a2dp_sink` 角色，Deck 本来就能当蓝牙音箱；插件改的那几项
-        （roles / hw-volume / autoswitch）全是「让它更好用」的调优，
-        没有一项是「让它能当音箱」。
-
-        但「卸载后不该留下痕迹」这个原则仍然成立。所以这里做三层还原，
-        按「用户能感知到的程度」从强到弱：
-
-        1. **断开所有已连接设备** —— 最直接。用户禁用插件后，正在放歌的
-           手机会立刻断掉，这是他能立刻感知到的「插件确实停了」
-        2. **关闭可被发现 + 重置 DiscoverableTimeout** —— 插件把超时设成了 0
-           （永久可发现），不清掉的话 Deck 会一直广播自己是音箱，
-           别人还能主动搜到并连上来
-        3. **删除配置片段 + 重启 WirePlumber** —— 清掉插件写的调优
-
-        ⚠️ 不会关蓝牙适配器本身（`powered off`）。理由：用户可能正在用
-        蓝牙耳机听歌，关掉适配器会把他自己的耳机也断了。适配器是系统的，
-        不是插件的。
-
-        每一步都独立 try，一个失败不影响其他。
-        """
-        # 1. 断开已连接设备（最优先，用户感知最强）
-        if self.bz is not None:
-            try:
-                r = await self.bz.disconnect_all()
-                n = len(r.get("disconnected") or [])
-                if n:
-                    self._log("卸载：已断开 %d 个设备" % n)
-            except Exception as e:  # noqa: BLE001
-                self._log("卸载时断开设备失败：%s" % e)
-
-        # 2. 关闭可被发现，并把 DiscoverableTimeout 还原成 BlueZ 默认值
-        if self.bz is not None:
-            try:
-                await self.bz.set_discoverable(False)
-                self._log("卸载：已关闭可被发现")
-            except Exception as e:  # noqa: BLE001
-                self._log("卸载时关闭可被发现失败：%s" % e)
-            try:
-                # 180 秒是 BlueZ 的出厂默认值。插件为了「不超时」把它设成了 0，
-                # 卸载时要还回去，否则 Deck 会一直广播自己。
-                if await self.bz.reset_discoverable_timeout(180):
-                    self._log("卸载：DiscoverableTimeout 已还原为 180")
-            except Exception as e:  # noqa: BLE001
-                self._log("卸载时还原 DiscoverableTimeout 失败：%s" % e)
-
-        # 3. WirePlumber 片段
-        wp_removed = False
-        if self.wpcfg is not None:
-            try:
-                r = self.wpcfg.uninstall()
-                wp_removed = bool(r.get("removed"))
-                if wp_removed:
-                    self._log("卸载：已清理 %d 个 WirePlumber 配置" % len(r["removed"]))
-                for e in r.get("errors") or []:
-                    self._log("卸载：%s" % e)
-            except Exception as e:  # noqa: BLE001
-                self._log("卸载时清理 WirePlumber 配置失败：%s" % e)
-
-        # 4. 重采样片段（quality.QualityConfig）
-        if self.qcfg is not None:
-            try:
-                self.qcfg.remove()
-                self._log("卸载：已清理重采样配置")
-            except Exception as e:  # noqa: BLE001
-                self._log("卸载时清理重采样配置失败：%s" % e)
-
-        # 删完之后必须重启 WirePlumber，否则运行中的进程还抱着旧配置。
+        # 注意：这里**不**做系统配置还原，也不断开已连接设备。
         #
-        # 只在**真的删掉了 WirePlumber 片段**时才重启：
-        # 没装过配置的机器白重启一次没必要，而且重启会让正在播的声音断一下。
-        # （注意不能用 `WpConfig.installed()` 判断 —— 刚删完它必然是 False，
-        #   那样等于「删没删都重启」，逻辑就废了。）
-        if wp_removed:
-            try:
-                await self.wpcfg.restart()
-                self._log("卸载：WirePlumber 已重启，配置还原生效")
-            except Exception as e:  # noqa: BLE001
-                self._log("卸载时重启 WirePlumber 失败（配置已删，重启后生效）：%s" % e)
+        # 曾经尝试过「卸载时删配置 + 断开设备」，后来查证发现方向是错的：
+        # SteamOS 3.7+ 的 WirePlumber 默认 bluez5.roles 就含 a2dp_sink，
+        # 任何 Deck 不装插件都能当蓝牙音箱。插件改的那些（roles 收窄、
+        # hw-volume、autoswitch）只影响易用性，删掉也不会让它「不再当音箱」。
+        #
+        # 更糟的是「断开所有已连接设备」会误伤用户自己的蓝牙耳机 ——
+        # 那是他自己的设备，不是插件该管的。所以彻底删掉。
 
     # ------------------------------------------------------------------
     # RPC：息屏 / 唤醒（逻辑在 dimsession.py）

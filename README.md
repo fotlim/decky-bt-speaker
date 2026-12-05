@@ -228,15 +228,12 @@ That means: **disabling or uninstalling the plugin will not stop a phone that is
 already paired from reconnecting and playing audio.** This is expected behaviour,
 not leftover state.
 
-What the plugin *does* clean up on unload:
-
-- Disconnects all currently connected devices
-- Turns discoverability off and restores `DiscoverableTimeout` to the BlueZ
-  default of 180s (the plugin sets it to `0` = never expire while active)
-- Removes its WirePlumber / PipeWire config fragments and restarts WirePlumber
-
-It deliberately does **not** power the Bluetooth adapter off — you might be
-using Bluetooth headphones, and that would cut them too.
+On unload the plugin only stops its own background work (pairing agent,
+keep-alive loop, sleep watcher, screen session). It deliberately leaves system
+state alone: it does **not** disconnect your devices, change BlueZ properties, or
+power the adapter off. Bluetooth headphones you have connected are none of its
+business, and cutting them on unload would be worse than the problem it tried to
+solve.
 
 To fully stop the Deck acting as a speaker, either unpair the device in your
 phone's Bluetooth settings, or turn Bluetooth off on the Deck.
@@ -646,15 +643,9 @@ SteamOS 3.7+ 自带的 WirePlumber 默认 `bluez5.roles` 里就含 `a2dp_sink`�
 也就是说：**禁用或卸载插件，不会阻止已经配对过的手机重新连上来放歌。**
 这是预期行为，不是残留状态。
 
-插件卸载时**会**清理的东西：
-
-- 断开当前所有已连接设备
-- 关闭可被发现，并把 `DiscoverableTimeout` 还原成 BlueZ 默认的 180 秒
-  （插件运行时会设成 `0`，即永不过期）
-- 删除自己写的 WirePlumber / PipeWire 配置片段，并重启 WirePlumber
-
-**刻意不做**的一件事：不关蓝牙适配器本身——你可能正戴着蓝牙耳机，
-关掉会连你的耳机一起断。
+插件卸载时只停自己的后台工作（配对 agent、保活循环、睡眠监听、息屏会话），
+**刻意不动系统状态**：不断开你的设备、不改 BlueZ 属性、不关适配器。
+你自己连着的蓝牙耳机不归它管，卸载时把它断掉只会比它原本想解决的问题更糟。
 
 想彻底让 Deck 不再当音箱，请在手机的蓝牙设置里取消配对，或者在 Deck 上
 直接关掉蓝牙。
