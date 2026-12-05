@@ -228,6 +228,31 @@ class BlueZ:
         self._show_cache = (0.0, None)
         return True
 
+    async def reset_discoverable_timeout(self, seconds=180):
+        """把 `DiscoverableTimeout` 还原成 BlueZ 的出厂默认值（180 秒）。
+
+        `set_discoverable()` 为了让 Deck 一直能被搜到，会把它设成 `0`
+        （永不过期）。插件卸载时如果不还回去，Deck 会**一直广播自己**，
+        别人随时能搜到并连上来 —— 用户会觉得「我都卸载了它还在当音箱」。
+
+        ⚠️ 为什么不干脆关掉适配器（`powered off`）？
+        因为用户可能正戴着蓝牙耳机听歌，关适配器会连他的耳机一起断掉。
+        适配器是系统的，不是插件的，我们只还回自己改过的那一项。
+
+        失败不抛异常 —— 卸载流程不该因为还原失败而卡住。
+        返回 True/False 表示是否成功。
+        """
+        try:
+            await self.resolve_adapter()
+            await self._busctl_set(
+                self.adapter_path, "org.bluez.Adapter1",
+                "DiscoverableTimeout", "u", str(int(seconds)))
+            self._show_cache = (0.0, None)
+            return True
+        except Exception as e:  # noqa: BLE001
+            self._log("还原 DiscoverableTimeout 失败：%s" % e)
+            return False
+
     async def set_alias(self, alias):
         alias = (alias or "").strip()
         if not alias:

@@ -216,6 +216,31 @@ Phone / PC                          Steam Deck (SteamOS)
 - **No microphone passthrough.** Only A2DP Sink is enabled, not HFP AG.
 - **Turn your phone's volume up** and control volume on the Deck — many phones ignore the sink's volume.
 
+### Disabling the plugin does not remove the speaker capability
+
+SteamOS 3.7+ already ships with `a2dp_sink` in WirePlumber's default
+`bluez5.roles` — **a Deck can act as a Bluetooth speaker without this plugin**.
+What the plugin adds is the *usability*: discoverability that doesn't expire,
+in-plugin pairing, cross-suspend restore, codec/latency tuning, an equalizer,
+and so on.
+
+That means: **disabling or uninstalling the plugin will not stop a phone that is
+already paired from reconnecting and playing audio.** This is expected behaviour,
+not leftover state.
+
+What the plugin *does* clean up on unload:
+
+- Disconnects all currently connected devices
+- Turns discoverability off and restores `DiscoverableTimeout` to the BlueZ
+  default of 180s (the plugin sets it to `0` = never expire while active)
+- Removes its WirePlumber / PipeWire config fragments and restarts WirePlumber
+
+It deliberately does **not** power the Bluetooth adapter off — you might be
+using Bluetooth headphones, and that would cut them too.
+
+To fully stop the Deck acting as a speaker, either unpair the device in your
+phone's Bluetooth settings, or turn Bluetooth off on the Deck.
+
 ### Upstream bugs (mitigable only)
 
 - Dual-role Bluetooth devices may negotiate `audio-gateway`, presenting as "connected but no sound". This is an upstream regression ([wireplumber#969](https://gitlab.freedesktop.org/pipewire/wireplumber/-/work_items/969) / [bluez#1922](https://github.com/bluez/bluez/issues/1922)) recurring on BlueZ 5.86/5.87/5.88. Speaker optimization mitigates it but cannot cure it.
@@ -611,6 +636,28 @@ python pack.py          # 打包
 - **编码以 SBC 为主**。AAC / LDAC / aptX 能否协商取决于手机端。
 - **不支持麦克风回传**。只开 A2DP Sink，没开 HFP AG。
 - **建议手机端音量拉满**，由 Deck 侧调 —— 很多手机不把 sink 的音量当回事。
+
+### 禁用插件不会让 Deck 失去蓝牙音箱能力
+
+SteamOS 3.7+ 自带的 WirePlumber 默认 `bluez5.roles` 里就含 `a2dp_sink`——
+**不装这个插件，Deck 也能当蓝牙音箱**。插件加的是**易用性**：不过期的可发现、
+插件内配对、跨睡眠恢复、编码器/延迟调优、均衡器等等。
+
+也就是说：**禁用或卸载插件，不会阻止已经配对过的手机重新连上来放歌。**
+这是预期行为，不是残留状态。
+
+插件卸载时**会**清理的东西：
+
+- 断开当前所有已连接设备
+- 关闭可被发现，并把 `DiscoverableTimeout` 还原成 BlueZ 默认的 180 秒
+  （插件运行时会设成 `0`，即永不过期）
+- 删除自己写的 WirePlumber / PipeWire 配置片段，并重启 WirePlumber
+
+**刻意不做**的一件事：不关蓝牙适配器本身——你可能正戴着蓝牙耳机，
+关掉会连你的耳机一起断。
+
+想彻底让 Deck 不再当音箱，请在手机的蓝牙设置里取消配对，或者在 Deck 上
+直接关掉蓝牙。
 
 ### 上游 bug（只能缓解）
 

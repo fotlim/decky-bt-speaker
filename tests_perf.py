@@ -474,18 +474,18 @@ def test_a2dp_stale_state():
 
 
 def test_unload_restores_config():
-    """卸载插件后不该继续当蓝牙音箱。
+    """卸载插件后不该留下痕迹。
 
     真机反馈（PR #1206, nicholasyoannou）：禁用插件后 Deck 仍能被当音箱连。
-    根因是 WirePlumber 配置片段写在 ~/.config，插件卸载后依然生效。
 
-    修复要点：
-    1. WpConfig 有 uninstall()，删掉自己写的配置片段
-    2. Plugin._restore_system_config() 调用它，并清理重采样配置
-    3. 只有真的删了 WirePlumber 配置才重启（白重启会断掉正在播的声音）
-    4. 配置还原**不能**放进 _do_unload 的 2 秒超时里 ——
-       重启 WirePlumber 要 1~3 秒，被打断会留下「删了文件没重启」的半完成状态
-    5. 还原失败不影响卸载完成
+    ⚠️ 查证后的结论：**「Deck 能当音箱」不是插件造成的**。SteamOS 3.7+
+    的 WirePlumber 默认就含 `a2dp_sink`，这是系统自带能力。插件改的那几项
+    （roles / hw-volume / autoswitch）都是「让它更好用」的调优。
+
+    但「卸载后不留痕迹」仍然要做，所以有三层还原：
+    1. 断开已连接设备（用户感知最强）
+    2. 关闭可被发现 + DiscoverableTimeout 还原为 180
+    3. 删配置片段 + 重启 WirePlumber
     """
     import io
     bt_src = io.open("bt.py", encoding="utf-8").read()
@@ -495,13 +495,35 @@ def test_unload_restores_config():
           "def uninstall(self)" in bt_src, "")
     check("uninstall 返回 removed/errors 而不抛异常",
           'return {"removed": removed, "errors": errors}' in bt_src, "")
+    check("Bz 有 reset_discoverable_timeout 公开方法",
+          "async def reset_discoverable_timeout" in bt_src, "")
 
-    check("Plugin 有 _restore_system_config", 
+    check("Plugin 有 _restore_system_config",
           "async def _restore_system_config" in main_src, "")
+    check("还原时断开已连接设备",
+          "await self.bz.disconnect_all()" in main_src, "")
+    check("还原时关闭可被发现",
+          "await self.bz.set_discoverable(False)" in main_src, "")
+    check("还原时重置 DiscoverableTimeout",
+          "reset_discoverable_timeout(180)" in main_src, "")
     check("_restore_system_config 调用 wpcfg.uninstall",
           "self.wpcfg.uninstall()" in main_src, "")
     check("_restore_system_config 调用 qcfg.remove",
           "self.qcfg.remove()" in main_src, "")
+
+    # 不该关适配器本身 —— 会连累用户自己的蓝牙耳机。
+    # 只看「还原函数体内有没有真的调 Powered=false」，不看注释/文档。
+    import ast as _ast
+    tree = _ast.parse(main_src)
+    restore_fn = None
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.AsyncFunctionDef) and node.name == "_restore_system_config":
+            restore_fn = node
+            break
+    check("找到了 _restore_system_config 函数体", restore_fn is not None, "")
+    body_src = _ast.unparse(restore_fn) if restore_fn and hasattr(_ast, "unparse") else ""
+    check("还原时不调用 Powered/PowerOff",
+          ("Powered" not in body_src) and ("power_off" not in body_src), "")
 
     # 关键：还原必须在 _do_unload 的 2 秒超时之外
     i_unload = main_src.find("async def _unload")

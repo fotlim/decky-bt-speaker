@@ -475,13 +475,54 @@ class Plugin:
     async def _restore_system_config(self):
         """卸载时把插件对系统的改动还原回去。
 
-        目前处理两类：
-        - WirePlumber 片段（bt.WpConfig）—— 决定适配器是不是 A2DP sink
-        - PipeWire 重采样片段（quality.QualityConfig）—— 只在用户选过音质时存在
+        真机测试（PR #1206, nicholasyoannou）反馈「禁用插件后手机还能放歌」。
+        查证后发现**这不是插件造成的** —— SteamOS 3.7+ 自带的 WirePlumber
+        默认就含 `a2dp_sink` 角色，Deck 本来就能当蓝牙音箱；插件改的那几项
+        （roles / hw-volume / autoswitch）全是「让它更好用」的调优，
+        没有一项是「让它能当音箱」。
 
-        每一步都独立 try，一个失败不影响另一个。
+        但「卸载后不该留下痕迹」这个原则仍然成立。所以这里做三层还原，
+        按「用户能感知到的程度」从强到弱：
+
+        1. **断开所有已连接设备** —— 最直接。用户禁用插件后，正在放歌的
+           手机会立刻断掉，这是他能立刻感知到的「插件确实停了」
+        2. **关闭可被发现 + 重置 DiscoverableTimeout** —— 插件把超时设成了 0
+           （永久可发现），不清掉的话 Deck 会一直广播自己是音箱，
+           别人还能主动搜到并连上来
+        3. **删除配置片段 + 重启 WirePlumber** —— 清掉插件写的调优
+
+        ⚠️ 不会关蓝牙适配器本身（`powered off`）。理由：用户可能正在用
+        蓝牙耳机听歌，关掉适配器会把他自己的耳机也断了。适配器是系统的，
+        不是插件的。
+
+        每一步都独立 try，一个失败不影响其他。
         """
-        # WirePlumber 片段
+        # 1. 断开已连接设备（最优先，用户感知最强）
+        if self.bz is not None:
+            try:
+                r = await self.bz.disconnect_all()
+                n = len(r.get("disconnected") or [])
+                if n:
+                    self._log("卸载：已断开 %d 个设备" % n)
+            except Exception as e:  # noqa: BLE001
+                self._log("卸载时断开设备失败：%s" % e)
+
+        # 2. 关闭可被发现，并把 DiscoverableTimeout 还原成 BlueZ 默认值
+        if self.bz is not None:
+            try:
+                await self.bz.set_discoverable(False)
+                self._log("卸载：已关闭可被发现")
+            except Exception as e:  # noqa: BLE001
+                self._log("卸载时关闭可被发现失败：%s" % e)
+            try:
+                # 180 秒是 BlueZ 的出厂默认值。插件为了「不超时」把它设成了 0，
+                # 卸载时要还回去，否则 Deck 会一直广播自己。
+                if await self.bz.reset_discoverable_timeout(180):
+                    self._log("卸载：DiscoverableTimeout 已还原为 180")
+            except Exception as e:  # noqa: BLE001
+                self._log("卸载时还原 DiscoverableTimeout 失败：%s" % e)
+
+        # 3. WirePlumber 片段
         wp_removed = False
         if self.wpcfg is not None:
             try:
@@ -494,7 +535,7 @@ class Plugin:
             except Exception as e:  # noqa: BLE001
                 self._log("卸载时清理 WirePlumber 配置失败：%s" % e)
 
-        # 重采样片段（quality.QualityConfig）
+        # 4. 重采样片段（quality.QualityConfig）
         if self.qcfg is not None:
             try:
                 self.qcfg.remove()
