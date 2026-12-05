@@ -232,6 +232,24 @@ class Plugin:
     # status() 的分层缓存：{key: (时间戳, 值)}
     _cache = None
     _pre_sleep = None          # 睡前快照：{"powered","discoverable","connected":[mac]} 
+    # 本会话里「A2DP 曾经就绪过」的设备 MAC 集合。
+    #
+    # 为什么需要它？
+    # --------------
+    # 真机反馈（PR #1206, nicholasyoannou）：**暂停播放后**界面又冒出
+    # 「正在协商音频（A2DP）…」的提示。
+    #
+    # 根因：暂停后 PipeWire 会把空闲的 `bluez_input.<MAC>` 节点回收掉
+    # （省资源，正常行为），部分手机还会顺手把 card profile 降级。
+    # 于是 `ready` 从 True 掉回 False，界面就误以为还在协商。
+    #
+    # 但「协商」只发生在一件事的开头：设备刚连上、音频链路刚建立。
+    # 一旦这个设备在本会话里成功出过声，之后再检测不到节点，
+    # 那是**播放结束**，不是**还在协商**。两者必须区分开。
+    #
+    # 所以这里记住「已经成功过」的 MAC：只要它在集合里，
+    # 就再也不显示协商提示，直到设备断开（从 connected 里消失）才移除。
+    _a2dp_ever_ready = None
 
     # ------------------------------------------------------------------
     # 日志
@@ -306,6 +324,7 @@ class Plugin:
         # 分层缓存容器（status() 用）
         self._cache = {}
         self._inflight_cache = {}
+        self._a2dp_ever_ready = set()
         runtime = getattr(decky, "DECKY_PLUGIN_RUNTIME_DIR", _PLUGIN_DIR)
         logdir = getattr(decky, "DECKY_PLUGIN_LOG_DIR", runtime)
         try:
@@ -393,8 +412,16 @@ class Plugin:
 
         现在：
         - 所有清理都走 quick 路径（kill 后不等子进程退出）
-        - 整体包一个 2 秒超时兜底，万一某个清理卡住也不会拖住卸载
+        - 快速部分整体包一个 2 秒超时兜底，万一某个清理卡住也不会拖住卸载
         - 子进程被 kill 后由系统回收，不需要我们等它
+
+        ⚠️ 系统配置还原（删配置文件 + 重启 WirePlumber）**不能放进那 2 秒**：
+        `systemctl --user restart wireplumber` 正常要 1~3 秒，慢的时候更久。
+        如果被超时打断，会出现「文件删了但没重启」的半完成状态 ——
+        磁盘上是干净的，运行中的进程还抱着旧配置，用户看到的现象就是
+        「我卸载了但它还在当音箱」，等于没修好。
+
+        所以拆成两段：先做快速清理（有超时保护），再做配置还原（单独给足时间）。
         """
         try:
             await asyncio.wait_for(self._do_unload(), timeout=2.0)
@@ -402,6 +429,14 @@ class Plugin:
             self._log("卸载清理超时（已强制继续）")
         except Exception as e:  # noqa: BLE001
             self._log("卸载清理异常：%s" % e)
+
+        # 配置还原单独走，给足时间，且失败也不影响卸载完成。
+        try:
+            await asyncio.wait_for(self._restore_system_config(), timeout=25.0)
+        except asyncio.TimeoutError:
+            self._log("卸载时还原系统配置超时（文件可能已删，重启后生效）")
+        except Exception as e:  # noqa: BLE001
+            self._log("卸载时还原系统配置异常：%s" % e)
 
     async def _do_unload(self):
         self._log("插件卸载")
@@ -433,6 +468,52 @@ class Plugin:
                 await self.bz.stop_agent(quick=True)
             except Exception:
                 pass
+        # 注意：系统配置还原不在这里做，见 _unload 的说明 —— 它需要
+        # 重启 WirePlumber（1~3 秒），放进这个 2 秒超时里会被打断，
+        # 留下「文件删了但没重启」的半完成状态。
+
+    async def _restore_system_config(self):
+        """卸载时把插件对系统的改动还原回去。
+
+        目前处理两类：
+        - WirePlumber 片段（bt.WpConfig）—— 决定适配器是不是 A2DP sink
+        - PipeWire 重采样片段（quality.QualityConfig）—— 只在用户选过音质时存在
+
+        每一步都独立 try，一个失败不影响另一个。
+        """
+        # WirePlumber 片段
+        wp_removed = False
+        if self.wpcfg is not None:
+            try:
+                r = self.wpcfg.uninstall()
+                wp_removed = bool(r.get("removed"))
+                if wp_removed:
+                    self._log("卸载：已清理 %d 个 WirePlumber 配置" % len(r["removed"]))
+                for e in r.get("errors") or []:
+                    self._log("卸载：%s" % e)
+            except Exception as e:  # noqa: BLE001
+                self._log("卸载时清理 WirePlumber 配置失败：%s" % e)
+
+        # 重采样片段（quality.QualityConfig）
+        if self.qcfg is not None:
+            try:
+                self.qcfg.remove()
+                self._log("卸载：已清理重采样配置")
+            except Exception as e:  # noqa: BLE001
+                self._log("卸载时清理重采样配置失败：%s" % e)
+
+        # 删完之后必须重启 WirePlumber，否则运行中的进程还抱着旧配置。
+        #
+        # 只在**真的删掉了 WirePlumber 片段**时才重启：
+        # 没装过配置的机器白重启一次没必要，而且重启会让正在播的声音断一下。
+        # （注意不能用 `WpConfig.installed()` 判断 —— 刚删完它必然是 False，
+        #   那样等于「删没删都重启」，逻辑就废了。）
+        if wp_removed:
+            try:
+                await self.wpcfg.restart()
+                self._log("卸载：WirePlumber 已重启，配置还原生效")
+            except Exception as e:  # noqa: BLE001
+                self._log("卸载时重启 WirePlumber 失败（配置已删，重启后生效）：%s" % e)
 
     # ------------------------------------------------------------------
     # RPC：息屏 / 唤醒（逻辑在 dimsession.py）
@@ -894,13 +975,18 @@ class Plugin:
         # 「有设备已连接」时才跑，空闲时不产生额外进程。
         a2dp_state = {"ready": False, "profile": "", "available": [], "reason": ""}
         if a2dp is not None and connected:
+            mac = connected[0].get("mac")
             try:
-                cards = await a2dp.read_cards(connected[0].get("mac"))
-                card = a2dp.find_sink_card(cards, connected[0].get("mac"))
+                cards = await a2dp.read_cards(mac)
+                card = a2dp.find_sink_card(cards, mac)
                 by_profile = a2dp.sink_ready(card)
                 # 强判据：有 bluez_input 节点 = 音频链路真的通了
-                by_node = await a2dp.has_input_node(connected[0].get("mac"))
+                by_node = await a2dp.has_input_node(mac)
                 ready = by_profile or by_node
+                # 记住「这个设备本会话成功出过声」，供下面区分
+                # 「还在协商」和「播放完了」用（见 _a2dp_ever_ready 的说明）。
+                if ready and self._a2dp_ever_ready is not None and mac:
+                    self._a2dp_ever_ready.add(mac)
                 a2dp_state = {
                     "ready": ready,
                     "profile": (card or {}).get("active", ""),
@@ -913,6 +999,27 @@ class Plugin:
                 self._log("读取 A2DP 状态失败：%s" % e)
                 a2dp_state = {"ready": False, "profile": "", "available": [],
                               "reason": "error: %s" % e, "via": ""}
+
+            # 「本会话已经成功出过声」的设备，之后不再提示协商。
+            #
+            # 暂停播放后 PipeWire 会回收空闲的 bluez_input 节点，部分手机
+            # 还会把 card profile 降级，于是 ready 从 True 掉回 False。
+            # 这时界面若继续显示「正在协商音频…」，用户会以为坏了。
+            # 用「曾经就绪过」这个记忆把它和「真的还在协商」区分开。
+            if mac and not a2dp_state.get("ready") and self._a2dp_ever_ready \
+                    and mac in self._a2dp_ever_ready:
+                a2dp_state["reason"] = "idle"
+                a2dp_state["stale"] = True
+
+        # 设备断开后清掉记忆，下次连上重新走一遍协商判断。
+        if self._a2dp_ever_ready is not None:
+            still = set()
+            for d in connected or []:
+                m = d.get("mac")
+                if m:
+                    still.add(m)
+            # 只保留仍然连着的
+            self._a2dp_ever_ready &= still
 
         # 已连接设备的详情（图标/类别用来在 UI 上区分手机和电脑）
         #

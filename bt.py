@@ -1191,6 +1191,47 @@ class WpConfig:
             raise BtError("删除 WirePlumber 配置失败：%s" % e)
         return True
 
+    # ------------------------------------------------------------------
+    # 卸载还原
+    # ------------------------------------------------------------------
+    #
+    # 真机反馈（PR #1206, nicholasyoannou）：
+    #   "after use of the plugin then disabling the plugin, the Steam Deck
+    #    still acts as a Bluetooth Speaker. I'm unsure if this is intended."
+    #
+    # 根因：插件写进 `~/.config/wireplumber/wireplumber.conf.d/` 的配置
+    # **在插件卸载后依然生效**。文件还在，WirePlumber 就还会把这块适配器
+    # 当 A2DP sink，手机照样能连上来放歌。
+    #
+    # 从用户视角看就是「我禁用了插件，它还在当音箱」。
+    #
+    # 这里的选择：**卸载时把配置删掉并重启 WirePlumber**，让系统回到
+    # 插件安装前的状态。理由：
+    #   1. 用户禁用插件，预期是「不再有它的效果」，而不是「留下副作用」
+    #   2. 配置里没有任何用户数据，删掉不丢东西（设置存在 settings.json）
+    #   3. 想继续用，重新启用插件时会重新写入
+    #
+    # ⚠️ 不删的是 `pipewire.conf.d/` 里的重采样配置 —— 那个由 quality.py
+    #    单独管理，它有自己的 remove()，且只在用户显式选过音质预设时存在。
+    #    卸载时一并处理，见 main.py 的 _do_unload。
+    def uninstall(self):
+        """卸载时还原：删掉本插件写的配置。
+
+        返回 {"removed": [路径...], "errors": [消息...]}，不抛异常 ——
+        卸载流程不该因为清理失败而卡住。
+        """
+        removed, errors = [], []
+        try:
+            path = self.conf_path()
+            if os.path.exists(path):
+                os.remove(path)
+                removed.append(path)
+                self._log("卸载：已删除 %s" % path)
+        except Exception as e:  # noqa: BLE001
+            errors.append("删除 WirePlumber 配置失败：%s" % e)
+            self._log(errors[-1])
+        return {"removed": removed, "errors": errors}
+
     async def restart(self):
         """重启用户级 WirePlumber 让配置生效（不需要 root）。
 

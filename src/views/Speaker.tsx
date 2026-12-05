@@ -257,8 +257,14 @@ export function Speaker() {
       {/* 已连接但 A2DP 还没就绪：显示「正在协商音频…」。
           这不是错误 —— 蓝牙连上后还要走 SDP / AVDTP / 建卡三步，
           常见 1~6 秒。以前界面只显示「已连接」，用户去电脑里找不到音箱
-          就以为坏了。 */}
-      {connected.length > 0 && state?.a2dp && !state.a2dp.ready && (
+          就以为坏了。
+
+          ⚠️ 但「暂停播放」不等于「还在协商」：暂停后 PipeWire 会回收
+          空闲的 bluez_input 节点，部分手机还会降级 profile，ready 会掉回
+          false。后端用 stale 标记这种「本会话成功出过声、现在只是没流」的
+          情况，这里就不该再显示协商提示，否则用户会以为坏了。
+          （真机反馈：PR #1206, nicholasyoannou） */}
+      {connected.length > 0 && state?.a2dp && !state.a2dp.ready && !state.a2dp.stale && (
         <div style={{
           margin: "6px 0 2px", padding: "9px 11px", borderRadius: 8, fontSize: 12,
           lineHeight: 1.6, background: "rgba(76,154,255,0.10)",

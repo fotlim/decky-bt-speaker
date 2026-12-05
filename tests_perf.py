@@ -435,6 +435,91 @@ def test_keepalive_decoupled():
           hasattr(M.Plugin, "_keep_discoverable"))
 
 
+def test_a2dp_stale_state():
+    """「暂停播放」不能被误判成「还在协商」。
+
+    真机反馈（PR #1206, nicholasyoannou）：播放后暂停，界面又冒出
+    「正在协商音频（A2DP）…」。根因是暂停后 PipeWire 回收了空闲的
+    bluez_input 节点，ready 从 True 掉回 False。
+
+    修复要点：
+    1. Plugin 上有 _a2dp_ever_ready 集合，记录本会话成功出过声的设备
+    2. 一旦某设备 ready 过，之后未就绪时 reason 变成 idle 且带 stale 标记
+    3. 前端据此不再显示协商提示（检查 Speaker.tsx 的条件里有 !stale）
+    4. 设备断开后要从集合里移除，下次连上重新判断
+    """
+    import io
+    src = io.open("main.py", encoding="utf-8").read()
+
+    check("Plugin 有 _a2dp_ever_ready 状态", "_a2dp_ever_ready" in src, "")
+    check("_main 里初始化了该集合",
+          "self._a2dp_ever_ready = set()" in src, "")
+    check("就绪时把 mac 记进去",
+          "self._a2dp_ever_ready.add(mac)" in src, "")
+    check("未就绪但曾就绪过时标记 stale",
+          'a2dp_state["stale"] = True' in src, "")
+    check("未就绪但曾就绪过时 reason 设为 idle",
+          'a2dp_state["reason"] = "idle"' in src, "")
+    check("断开后从集合里剔除",
+          "self._a2dp_ever_ready &= still" in src, "")
+
+    # 前端条件必须排除 stale，否则后端白算
+    tsx = io.open("src/views/Speaker.tsx", encoding="utf-8").read()
+    check("前端协商提示排除 stale 状态",
+          "!state.a2dp.stale" in tsx, "")
+
+    # 类型定义要有 stale 字段
+    types = io.open("src/types.ts", encoding="utf-8").read()
+    check("A2dpInfo 类型里有 stale 字段", "stale?: boolean" in types, "")
+
+
+def test_unload_restores_config():
+    """卸载插件后不该继续当蓝牙音箱。
+
+    真机反馈（PR #1206, nicholasyoannou）：禁用插件后 Deck 仍能被当音箱连。
+    根因是 WirePlumber 配置片段写在 ~/.config，插件卸载后依然生效。
+
+    修复要点：
+    1. WpConfig 有 uninstall()，删掉自己写的配置片段
+    2. Plugin._restore_system_config() 调用它，并清理重采样配置
+    3. 只有真的删了 WirePlumber 配置才重启（白重启会断掉正在播的声音）
+    4. 配置还原**不能**放进 _do_unload 的 2 秒超时里 ——
+       重启 WirePlumber 要 1~3 秒，被打断会留下「删了文件没重启」的半完成状态
+    5. 还原失败不影响卸载完成
+    """
+    import io
+    bt_src = io.open("bt.py", encoding="utf-8").read()
+    main_src = io.open("main.py", encoding="utf-8").read()
+
+    check("WpConfig 有 uninstall 方法",
+          "def uninstall(self)" in bt_src, "")
+    check("uninstall 返回 removed/errors 而不抛异常",
+          'return {"removed": removed, "errors": errors}' in bt_src, "")
+
+    check("Plugin 有 _restore_system_config", 
+          "async def _restore_system_config" in main_src, "")
+    check("_restore_system_config 调用 wpcfg.uninstall",
+          "self.wpcfg.uninstall()" in main_src, "")
+    check("_restore_system_config 调用 qcfg.remove",
+          "self.qcfg.remove()" in main_src, "")
+
+    # 关键：还原必须在 _do_unload 的 2 秒超时之外
+    i_unload = main_src.find("async def _unload")
+    i_do = main_src.find("async def _do_unload")
+    i_restore_def = main_src.find("async def _restore_system_config")
+    seg_unload = main_src[i_unload:i_do]
+    seg_do = main_src[i_do:i_restore_def]
+
+    check("配置还原在 _unload 里（不在 2 秒超时内）",
+          "_restore_system_config(), timeout=25.0" in seg_unload, "")
+    check("_do_unload 里没有配置还原调用",
+          "await self._restore_system_config()" not in seg_do, "")
+
+    # 只在真删了才重启
+    check("只有删掉配置才重启 WirePlumber",
+          "if wp_removed:" in main_src, "")
+
+
 def main():
     if not install_decky_stub():
         print("缺少 _decky_stub.py，无法导入 main")
@@ -445,7 +530,8 @@ def main():
                test_run_cached_only_caches_success,
                test_cache_bounded, test_auto_gain_session_reset,
                test_inflight_dedup, test_cache_failure_not_cached,
-               test_keepalive_decoupled):
+               test_keepalive_decoupled,
+               test_a2dp_stale_state, test_unload_restores_config):
         fn()
     print()
     if FAILED:

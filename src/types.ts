@@ -246,8 +246,15 @@ export interface A2dpInfo {
   profile: string;
   /** 这张卡支持的 profile 列表 */
   available?: string[];
-  /** 未就绪的原因：negotiating / no-card / error */
+  /** 未就绪的原因：negotiating / no-card / idle / error */
   reason: string;
+  /**
+   * 本会话里这个设备已经成功出过声，当前只是没有音频流（比如暂停了）。
+   *
+   * 暂停后 PipeWire 会回收空闲的 `bluez_input` 节点，部分手机还会把
+   * card profile 降级，于是 ready 掉回 false。这时不该再提示「正在协商」。
+   */
+  stale?: boolean;
   /**
    * 就绪依据（排查用）：
    * - `node`：PipeWire 里有 bluez_input 节点（**强判据**，流真建起来才有）
