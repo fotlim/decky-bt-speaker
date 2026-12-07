@@ -76,6 +76,10 @@ class DimSession:
             "max_seconds": (self._screen.MAX_DIM_SECONDS if self._screen else 0),
             "inhibit_held": bool(self._inhibitor and self._inhibitor.alive()),
             "inhibit_available": bool(self._inhibitor and self._inhibitor.available()),
+            # v3.4.0：真关屏状态与机制
+            "panel_off": bool(getattr(self._dimmer, "_panel_off", False)),
+            "inhibit_mechanism": (getattr(self._inhibitor, "mechanism", "")
+                                  if self._inhibitor is not None else ""),
         }
 
     def screen_status(self):
@@ -125,6 +129,10 @@ class DimSession:
         """息屏：先抑制自动休眠，再关屏。
 
         返回 dimmer 的结果 dict，额外带一个 `inhibit` 字段。
+
+        顺序不能反：如果先关屏再拿抑制锁，中间那一小段时间里系统仍可能
+        因为空闲而休眠；而且拿锁失败时我们也希望**照样关屏**，
+        所以先拿锁、失败也继续。
         """
         if self._dimmer is None:
             return {"ok": False, "reason": "the screen module is not loaded"}
@@ -136,7 +144,7 @@ class DimSession:
                 inh = await self._inhibitor.hold()
             except Exception as e:  # noqa: BLE001
                 inh = {"ok": False, "what": "", "error": str(e)}
-                self._log("Failed to acquire the sleep inhibitor lock: %s" % e)
+                self._log("Failed to acquire the sleep inhibitor: %s" % e)
 
         # 2. 再关屏
         r = await self._dimmer.dim()

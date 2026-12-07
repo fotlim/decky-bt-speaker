@@ -207,7 +207,7 @@ export interface QualityInfo {
 export interface ScreenInfo {
   /** 当前环境能不能息屏（有背光设备 + 有写入途径） */
   available: boolean;
-  /** 是否已息屏（背光归 0） */
+  /** 是否已息屏 */
   dimmed: boolean;
   /** 已息屏秒数 */
   elapsed?: number;
@@ -215,10 +215,14 @@ export interface ScreenInfo {
   max_seconds?: number;
   current?: number;
   max?: number;
-  /** 是否已拿到休眠抑制锁（拿不到的话息屏后蓝牙仍会断） */
+  /** 是否已拿到休眠抑制（拿不到的话息屏后蓝牙仍会断） */
   inhibit_held?: boolean;
-  /** 系统里有没有 systemd-inhibit */
+  /** 有没有可用的抑制途径（Steam cookie 或 systemd-inhibit） */
   inhibit_available?: boolean;
+  /** v3.4.0：内屏是否真的断电关闭（而非只是调暗 + 黑遮罩） */
+  panel_off?: boolean;
+  /** v3.4.0：实际生效的抑制机制（"steam" / "logind" / 空） */
+  inhibit_mechanism?: string;
 }
 
 /** 息屏时拿到的休眠抑制锁状态 */

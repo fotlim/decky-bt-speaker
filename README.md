@@ -187,7 +187,8 @@ Phone / PC                          Steam Deck (SteamOS)
 | Volume | `wpctl set-volume` (relative `N%+`) | Works without reading current value |
 | Metadata | `busctl get-property org.bluez ... MediaPlayer1` | Track info |
 | Suspend | `busctl monitor` / `gdbus monitor` | Resume restore |
-| Keep awake | `systemd-inhibit --what=idle:sleep --mode=block` | Bluetooth survives while the screen is off |
+| Keep awake | `org.freedesktop.ScreenSaver.Inhibit` over a long-lived session-bus connection | Bluetooth survives while the screen is off |
+| Screen off | Gamescope `display_sleep` (internal panel only) | The panel really powers down, not just a black overlay |
 | EQ | `libpipewire-module-filter-chain` + `param_eq` + `clamp` | Equalizer with anti-clipping |
 | Multi-output | `libpipewire-module-combine-stream` | Simultaneous output |
 
@@ -216,33 +217,50 @@ Phone / PC                          Steam Deck (SteamOS)
 - **No microphone passthrough.** Only A2DP Sink is enabled, not HFP AG.
 - **Turn your phone's volume up** and control volume on the Deck — many phones ignore the sink's volume.
 
-### Screen-off can't stop the Deck from auto-suspending
+### Screen-off: real panel power-down, and the Deck stays awake
 
-The "Turn off screen (keep playing)" button turns the panel off and keeps audio
-running. It also tries to take a `systemd-inhibit` lock so the idle timer can't
-suspend the Deck and drop the audio link — and **that lock is refused**, so the
-plugin shows a notice instead of silently pretending everything is fine.
+As of **v3.4.0** both halves of this are solved, and both were verified on real
+hardware (Steam Deck LCD, SteamOS 3.9.5, Game Mode, battery, unprivileged user).
 
-Why: `block` inhibitor locks need polkit authorization, and the default policy
-grants them to processes inside a login session. A Decky plugin backend runs as
-your user but outside the session, so the request is denied. This is an
-architectural limit of Decky, not something the plugin can work around — any
-user-level service taking a `block` lock hits the same wall. (systemd's author
-[describes the same distinction](https://lists.x.org/archives/systemd-devel/2020-January/043940.html):
-a login shell gets the polkit privileges from the default policy, a service
-doesn't.)
+**The panel really turns off.** The older approach (lowest backlight + black
+overlay) did not: `brightness=0` is clamped by the driver, `bl_power` is root
+read-only and ignored even after `chmod`, and the display output stayed at
+`DPMS On` the whole time. The plugin now sends Gamescope's `display_sleep`
+request for the internal panel only:
 
-**What this means in practice:** the screen does turn off and music keeps
-playing, but if your Deck's idle timeout fires it will still suspend, and the
-audio link drops with it.
+```
+before:  dpms=On   enabled=enabled
+during:  dpms=Off  enabled=disabled   ← backlight actually off
+after:   dpms=On   enabled=enabled
+```
 
-**What to do:** while using the Deck as a speaker, raise or disable
-"sleep after idle" in **Steam > Settings > Power**. That's a system setting, so
-it applies whether or not the plugin is running.
+If Gamescope is unavailable (Desktop Mode, or a future version that changes the
+private protocol), the plugin falls back to dimming and says so in the UI rather
+than pretending it turned the panel off.
 
-We deliberately don't ship a polkit rule for this: it would require the `root`
-flag on the plugin, which is a large trust and review cost for one convenience
-feature.
+**The Deck no longer suspends on idle.** The previous `systemd-inhibit
+--mode=block` lock is refused by polkit for a Decky backend, which is exactly the
+`access denied` some users saw. The plugin now holds Steam's own
+`org.freedesktop.ScreenSaver.Inhibit` cookie instead. Measured on the same Deck:
+
+| Condition | Result |
+|---|---|
+| No cookie (control) | dims at 294 s, suspends at 15 min |
+| Valve `LowPowerMode1` handle | still suspends at 15 min |
+| logind `block` lock | `Access denied` |
+| **Steam cookie held, 17 min** | **no dim, no suspend, audio streaming throughout** |
+| Manual power button while holding | still allowed (`BlockInhibited` is empty) |
+
+The cookie lives only as long as the D-Bus connection that requested it, so the
+plugin keeps one long-lived connection open (`dbusmini.py`, pure standard
+library). A one-shot `busctl` call does **not** work — it disconnects on exit and
+the cookie is released immediately.
+
+Cost while held: **0.000 s CPU over 60 s, 1 wakeup**, about 4 MB of extra memory.
+There is no polling: the connection blocks when idle.
+
+Manual suspend, the power button and lid behaviour are untouched — the
+inhibition only covers idle, never `handle-power-key` / `handle-lid-switch`.
 
 ### Disabling the plugin does not remove the speaker capability
 
@@ -753,7 +771,9 @@ decky-bt-speaker/
 ├── btutil.py            # 通用工具（MAC 归一化 / 命令执行 / 设备名推断）
 ├── bt.py                # BlueZ + PipeWire 封装
 ├── screen.py            # 息屏（背光 sysfs）
-├── inhibit.py           # 休眠抑制锁（息屏时蓝牙不断）
+├── inhibit.py           # 休眠抑制（Steam cookie，降级到 logind 锁）
+├── gamescope.py         # 内屏真关屏（Gamescope display_sleep，纯标准库）
+├── dbusmini.py          # 最小 D-Bus 客户端（长连接持有 cookie）
 ├── power.py             # 睡眠/唤醒监听
 ├── nodes.py             # PipeWire 节点图解析
 ├── focus.py             # 音频焦点 / 编码器
@@ -765,6 +785,7 @@ decky-bt-speaker/
 ├── wifi.py              # Wi-Fi 频段 / 干扰检测
 ├── pack.py              # 打包（含漏包自检）
 ├── tests_offline.py     # 离线自检（200+ 项，不需要 Deck）
+├── tests_dbus.py        # D-Bus / Gamescope 线协议与安全边界
 ├── tests_i18n.py        # 中英词典一致性检查
 ├── src/
 │   ├── index.tsx        # definePlugin
@@ -866,6 +887,7 @@ python pack.py          # 打包 zip
 | 3.3.0 | 轮询开销减半（17 → 8 个进程）：pactl/pw-dump/wpctl 共享读取缓存、版本号与 player 树缓存、busctl 多属性合并；status() 改并发；进度条平滑插值；手柄按键不再双触发、不再静默吞错；修掉息屏后可能永久黑屏的隐患 |
 | 3.3.1 | 修掉一个能卡死整个插件的死循环（八进制解码）；内置麦克风不再被误判为蓝牙源；多输出 sink 列表不再永远为空；多卡时 A2DP 选对卡；音质预设不再把「对端抢音量」带回来；重采样配置移到真正生效的 PipeWire 目录 |
 | 3.3.2 | 商店合规清理：dist/ 不再入库（商店 CI 自己构建）、LICENSE 换成 BSD 3-Clause 并保留模板版权、新增 	ests_store.py 合规自检 |
+| 3.4.0 | **真关屏 + 真防休眠（真机验证）**：改用 Gamescope `display_sleep` 让内屏 `DPMS Off`（背光真的灭），不再只是压亮度盖黑幕；改用 Steam `ScreenSaver.Inhibit` cookie 阻止空闲休眠（logind block 锁被 polkit 拒绝，就是那个 `access denied`）；cookie 靠纯标准库的长连接持有，静置 CPU 占用 0 |
 
 ---
 

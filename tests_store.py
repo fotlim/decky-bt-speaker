@@ -179,6 +179,11 @@ def test_backend_stdlib_only():
     # 第三方库在冻结环境里会 ImportError，商店审核也会问
     THIRD_PARTY = ("requests", "numpy", "psutil", "yaml", "dbus",
                    "gi", "aiohttp", "httpx")
+    # 本项目自己的模块 —— 它们不是第三方依赖，不能误判
+    LOCAL = set()
+    for fn in os.listdir(ROOT):
+        if fn.endswith(".py") and not fn.startswith(("test", "pack")):
+            LOCAL.add(fn[:-3])
     hits = []
     for fn in os.listdir(ROOT):
         if not fn.endswith(".py") or fn.startswith(("test", "pack", "_decky")):
@@ -188,8 +193,14 @@ def test_backend_stdlib_only():
                 s = line.strip()
                 if not (s.startswith("import ") or s.startswith("from ")):
                     continue
-                for mod in THIRD_PARTY:
-                    if s.startswith("import %s" % mod) or s.startswith("from %s" % mod):
+                # 取被导入的顶层模块名，按**完整模块名**比对。
+                # 用前缀比对会把 dbusmini 误判成第三方包 dbus。
+                body = s[len("from "):] if s.startswith("from ") else s[len("import "):]
+                for part in body.split(","):
+                    name = part.strip().split(" as ")[0].strip().split(".")[0]
+                    if not name or name in LOCAL:
+                        continue
+                    if name in THIRD_PARTY:
                         hits.append("%s:%d %s" % (fn, i, s))
     check("后端没有第三方依赖", not hits, str(hits))
 

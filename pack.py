@@ -41,6 +41,8 @@ INCLUDE_FILES = [
     "btutil.py",
     "screen.py",
     "inhibit.py",
+    "gamescope.py",
+    "dbusmini.py",
     "a2dp.py",
     "dimsession.py",
     "power.py",
@@ -100,7 +102,7 @@ def main():
     packaged = set(n.split("/", 1)[1] for n in names if n.count("/") >= 1)
     skip = {"pack.py", "tests_offline.py", "tests_i18n.py", "tests_bundle.py",
             "tests_api.py", "tests_rpc.py", "tests_perf.py", "tests_store.py",
-            "_decky_stub.py"}
+            "tests_dbus.py", "_decky_stub.py"}
     missing_modules = []
     for fn in os.listdir(ROOT):
         if fn.endswith(".py") and fn not in skip and fn not in packaged:

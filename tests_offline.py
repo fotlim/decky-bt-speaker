@@ -1590,18 +1590,23 @@ def test_inhibit_error_translation():
       点「息屏」后弹 `screen failed to inhibit: access denied as requested`
 
     这条是 systemd 的原话，普通用户看不懂。根因是 polkit 只把 block 抑制锁
-    授予登录会话内的进程，而 Decky 插件后端在会话之外——这是架构限制，
-    插件绕不过去，所以只能把原因和「怎么办」说清楚。
+    授予登录会话内的进程，而 Decky 插件后端在会话之外——这是架构限制。
+
+    ⚠️ v3.4.0 起：主路径改成 Steam 的 `ScreenSaver.Inhibit` cookie
+    （真机验证有效），logind 锁降为降级路径。所以这段文案现在描述的是
+    「两条路都失败」的情形，不再是唯一结局。
     """
     import inhibit
 
     hint = inhibit.PERMISSION_DENIED_HINT
     check("权限提示不提 systemd 原始术语",
           "access denied" not in hint.lower(), "")
-    check("权限提示说明了屏幕已关",
-          "screen is off" in hint.lower(), "")
+    check("权限提示说明了后果（音频会断）",
+          "audio" in hint.lower() or "link" in hint.lower(), "")
     check("权限提示给出了解决办法",
           "sleep after idle" in hint.lower(), "")
+    check("权限提示提到 Steam 自己的抑制",
+          "steam" in hint.lower(), "")
 
     denied = inhibit._explain_failure("Failed to inhibit: Access denied as requested")
     check("access denied 映射到权限提示", denied == hint, "")
@@ -1611,7 +1616,7 @@ def test_inhibit_error_translation():
 
     missing = inhibit._explain_failure("systemd-inhibit not found")
     check("缺失 systemd-inhibit 有专门说明",
-          "missing" in missing.lower() and missing != hint, "")
+          missing != hint and "sleep after idle" in missing.lower(), missing)
 
     unknown = inhibit._explain_failure("something unexpected")
     check("未知错误保留原文", "something unexpected" in unknown, "")

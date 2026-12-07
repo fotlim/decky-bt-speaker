@@ -2,34 +2,34 @@
 
 设计要点
 --------
-**真机上确认的事实（先看这段，避免重复踩坑）**
+**v3.4.0 起：真关屏（Gamescope display_sleep）**
 
-在这台 Steam Deck OLED 上，**没有任何 sysfs 途径能真正关掉屏幕**：
+真机实测（Steam Deck LCD，SteamOS 3.9.5）确认：Gamescope 的
+`display_sleep` 请求能让内屏真正停止输出 —— `dpms` 从 `On` 变 `Off`、
+`enabled` 从 `enabled` 变 `disabled`，背光熄灭，恢复后一切正常。
+实现见 `gamescope.py`。
+
+**旧的降亮度方案（保留为降级路径）**
+
+在真机上确认的事实（避免重复踩坑）：
 
 - `brightness = 0` 会被内核**钳制**到最小值，屏幕仍微微发亮
-  （真机反馈「很低亮度，但能看到 Steam 头像和菜单」）
-  OLED 的亮度是「硬件背光 + gamma 混合」实现的
-  （kernel commit 44b0fed0），所以写 0 并不等于关屏
 - `bl_power` 是 `-r--r--r-- root root`（0444），deck 用户写不了
-- 但**即使 `sudo chmod a+w bl_power` 之后写进去，驱动也完全不理** ——
-  用户实测确认，屏幕照旧亮着
+- 而且**即使 `sudo chmod a+w bl_power` 之后写进去，驱动也完全不理**
 
-所以本模块只负责「把背光尽力调到最低」，
-**真正让屏幕黑掉的是上层 `DimOverlay` 的纯黑遮罩** ——
-OLED 上黑像素不发光，等效于关屏。两者叠加使用。
+所以当 Gamescope 不可用时（桌面模式 / 私有协议变动的未来版本），
+本模块退回「把背光尽力调到最低」，由前端 `DimOverlay` 的黑遮罩补足。
 
 **为什么不用 `xset dpms force off`？**
-Deck 跑在 gamescope（Wayland 合成器）上，X11 的 DPMS 命令对它无效
-（[ArchWiki](https://wiki.archlinux.org/title/Display_Power_Management_Signaling)：
-「Wayland 下由合成器控制屏幕」）。
+Deck 跑在 gamescope（Wayland 合成器）上，X11 的 DPMS 命令对它无效。
 
 **安全边界（最关键的部分）**
-背光调到最低 + 黑遮罩之后，如果唤醒失败用户只能硬重启。所以做了三重保护：
+关屏之后如果唤醒失败，用户只能硬重启。所以做了三重保护：
 
 1. **超时兜底**：息屏后最多 `MAX_DIM_SECONDS`（默认 5 分钟）自动恢复，
    即使所有输入监听都失效也不会永久黑屏
 2. **任何输入立即恢复**：监听输入设备事件 + 前台轮询（双保险）
-3. **异常自愈**：插件卸载 / 进程退出时一定会把背光恢复原值
+3. **异常自愈**：插件卸载 / 进程退出时一定会把屏幕恢复
 
 恢复值是**息屏前实测的亮度**，不是硬编码，所以不会改变用户原有亮度设置。
 """
@@ -38,6 +38,7 @@ import asyncio
 import os
 import re
 
+import gamescope
 from btutil import BtError, run_cmd, which
 
 # 息屏最长时间（秒）。超过一定自动恢复，防止用户被困在黑屏。
@@ -315,6 +316,8 @@ class Dimmer:
         self._since = 0.0
         self._task = None
         self._bl_power_cut = False   # 是否用了 bl_power 切断背光电源
+        self._panel_off = False      # 是否真的关掉了内屏输出（Gamescope）
+        self._panel_connector = ""   # 关掉的是哪块屏（诊断用）
 
     def status(self):
         cur, mx = read_brightness()
@@ -328,49 +331,88 @@ class Dimmer:
             "path": find_backlight() or "",
             "bl_power": bp,
             "bl_power_supported": bp_ok,
+            # v3.4.0：真关屏状态
+            "panel_off": self._panel_off,
+            "panel_connector": self._panel_connector,
+            "gamescope_available": gamescope.available(),
         }
 
     async def dim(self):
-        """息屏：先尝试关背光，再交由上层叠遮罩。
+        """息屏。
+
+        **第一优先：真关屏（Gamescope `display_sleep`）。**
+        真机验证能让内屏 `dpms=Off` / `enabled=disabled`，背光熄灭。
+
+        关屏失败时降级到「背光调到最低」，由前端黑遮罩补足 ——
+        这条老路**不是真关屏**，只是尽力省电，所以结果里如实标注。
 
         返回 dict：
-          {"ok": bool, "backlight_off": bool, "actual": int, "reason": str}
+          {"ok": bool, "panel_off": bool, "backlight_off": bool,
+           "actual": int, "method": str, "reason": str}
 
-        ⚠️ **`backlight_off=False` 不是故障，不要当成需要修复的错误。**
-
-        真机上已经证明：这台 Deck 的 `bl_power` 是 root 只读（0444），
-        而**即使 `chmod a+w` 之后写进去，驱动也完全不理**（用户实测确认）。
-        `brightness=0` 也会被内核钳制到最小值。也就是说 —— 在 Deck OLED 上
-        **没有任何 sysfs 途径能真正关掉背光**，这不是权限问题，是驱动行为。
-
-        所以本插件对「关屏」的实际方案是**两层叠加**：
-          1. 背光尽力调到最低（省一点电）
-          2. 上层 `DimOverlay` 用 Steam 的 `UIComposition` 铺满纯黑 ——
-             OLED 上黑像素不发光，等效于关屏；这是真正起作用的那一层
-
-        `backlight_off` 只作为**事实汇报**（诊断页会显示），
-        不再驱动「请去修复权限」这类提示 —— 那条路已经验证走不通。
+        ⚠️ **`backlight_off=False` 且 `panel_off=False` 不是故障。**
+        真机上已证明 Deck 的 `bl_power` 是 root 只读，且即使 chmod 后
+        写进去驱动也完全不理；`brightness=0` 会被内核钳制到最小值。
         """
         if self.dimmed:
-            return {"ok": True, "backlight_off": True, "actual": 0, "reason": "already dimmed"}
+            return {"ok": True, "panel_off": self._panel_off,
+                    "backlight_off": self._panel_off,
+                    "actual": 0, "method": "already", "reason": "already dimmed"}
 
         dev = find_backlight()
+        cur, mx = read_brightness(dev) if dev else (None, None)
+        # 记住原亮度（即使走真关屏也要记：降级路径和恢复都用得上）
+        if dev and cur is not None:
+            self._saved = cur if cur > 0 else max(1, (mx or 100) // 4)
+            self._dev = dev
+
+        # ---- 1. 先试真关屏 -------------------------------------------
+        loop = asyncio.get_event_loop()
+        try:
+            panel = await loop.run_in_executor(None, gamescope.sleep_panel)
+        except Exception as e:  # noqa: BLE001
+            panel = {"ok": False, "error": str(e)}
+
+        if panel.get("ok"):
+            self.dimmed = True
+            self._panel_off = True
+            self._panel_connector = panel.get("connector", "")
+            self._bl_power_cut = False
+            self._since = asyncio.get_event_loop().time()
+            self._log("Screen off: internal panel sleep requested via Gamescope "
+                      "(connector %s)" % (self._panel_connector or "unknown"))
+            return {
+                "ok": True,
+                "panel_off": True,
+                "backlight_off": True,
+                "actual": 0,
+                "saved": self._saved,
+                "max": mx,
+                "method": "gamescope",
+                "connector": self._panel_connector,
+                "hint": "",
+                "reason": "",
+            }
+
+        # ---- 2. 降级：压亮度（不是真关屏） ---------------------------
+        panel_error = panel.get("error", "")
+        self._log("Gamescope panel sleep unavailable (%s); falling back to the "
+                  "lowest backlight" % (panel_error or "unknown"))
+
         if not dev:
-            return {"ok": False, "backlight_off": False, "actual": -1,
-                    "reason": "no backlight device found"}
+            return {"ok": False, "panel_off": False, "backlight_off": False,
+                    "actual": -1, "method": "none",
+                    "reason": "no backlight device and no Gamescope panel control",
+                    "panel_error": panel_error}
 
-        cur, mx = read_brightness(dev)
         if cur is None:
-            return {"ok": False, "backlight_off": False, "actual": -1,
-                    "reason": "cannot read current brightness"}
-
-        # 记住原亮度。如果原亮度就是 0（用户自己调到底了），
-        # 恢复时给一个可见的最小值，否则用户会以为坏了。
-        self._saved = cur if cur > 0 else max(1, (mx or 100) // 4)
-        self._dev = dev
+            return {"ok": False, "panel_off": False, "backlight_off": False,
+                    "actual": -1, "method": "none",
+                    "reason": "cannot read current brightness",
+                    "panel_error": panel_error}
 
         # 优先尝试 bl_power（在部分机型/内核版本上确实能真正切断背光电源）。
-        # 失败很正常 —— 见上面 docstring，Deck OLED 的驱动不理这个节点。
+        # 失败很正常 —— 见上面 docstring，Deck 的驱动不理这个节点。
         power_cut, method = await write_bl_power(False, dev)
 
         if power_cut:
@@ -378,51 +420,70 @@ class Dimmer:
             off = True
         else:
             # bl_power 不可用（权限不足 / 驱动忽略），降级到 brightness=0。
-            # 这里**不再**因为「没关干净」而报错或提示用户去改权限。
             try:
                 actual = await write_brightness(0, dev)
             except BtError as e:
                 self._saved = None
-                return {"ok": False, "backlight_off": False, "actual": cur,
-                        "reason": str(e), "method": "failed"}
+                return {"ok": False, "panel_off": False, "backlight_off": False,
+                        "actual": cur, "reason": str(e), "method": "failed",
+                        "panel_error": panel_error}
             off = (actual == 0)
 
         self.dimmed = True
         self._bl_power_cut = power_cut
+        self._panel_off = False
         self._since = asyncio.get_event_loop().time()
-        self._log("Screen off: original brightness %s/%s, bl_power=%s(%s), measured brightness %s (backlight fully off=%s)"
+        self._log("Screen off (fallback): original brightness %s/%s, bl_power=%s(%s), "
+                  "measured brightness %s (backlight fully off=%s)"
                   % (self._saved, mx, "cut off" if power_cut else "not cut off",
                      method, actual, off))
         return {
             "ok": True,
+            "panel_off": False,
             "backlight_off": off,
             "actual": actual,
             "saved": self._saved,
             "max": mx,
             "method": method if power_cut else "brightness",
-            # 不再返回「请修复权限」类 hint —— 那条路验证无效
             "hint": "",
-            "reason": "" if off else (
-                "backlight clamped by the driver; the black overlay is what turns "
-                "the screen off on OLED"
-            ),
+            "panel_error": panel_error,
+            "reason": ("Gamescope panel control is unavailable, so the display is "
+                       "only dimmed; a black overlay covers it"),
         }
 
     async def restore(self, reason=""):
-        """恢复背光到息屏前的值。
+        """恢复显示。
 
-        顺序很重要：先开 bl_power 电源，再设亮度。反过来的话
-        bl_power 关着时写亮度可能不生效。
+        顺序很重要：
+          1. 先让 Gamescope 唤醒内屏（真关屏路径）
+          2. 再恢复 bl_power 电源
+          3. 最后设回亮度
+
+        反过来的话，屏幕还关着时写亮度可能不生效。
         """
         if not self.dimmed:
             return {"ok": True, "actual": -1, "reason": "not dimmed"}
+
+        loop = asyncio.get_event_loop()
+
+        # 1. 唤醒内屏（当初走的是真关屏路径才需要）
+        if self._panel_off:
+            try:
+                woken = await loop.run_in_executor(None, gamescope.wake_panel)
+                if not woken.get("ok"):
+                    self._log("Failed to wake the internal panel: %s"
+                              % woken.get("error", ""))
+                else:
+                    self._log("Internal panel woken via Gamescope")
+            except Exception as e:  # noqa: BLE001
+                self._log("Failed to wake the internal panel: %s" % e)
+
+        # 2. 恢复背光
         target = self._saved or 1
         result = {"ok": False, "actual": -1, "reason": ""}
         try:
-            # 1. 先恢复背光电源
             if getattr(self, "_bl_power_cut", False):
                 await write_bl_power(True, self._dev)
-            # 2. 再恢复亮度
             actual = await write_brightness(target, self._dev)
             result = {"ok": actual == target, "actual": actual,
                       "reason": "" if actual == target else "clamped"}
@@ -435,6 +496,8 @@ class Dimmer:
             self.dimmed = False
             self._saved = None
             self._bl_power_cut = False
+            self._panel_off = False
+            self._panel_connector = ""
         return result
 
     def elapsed(self):

@@ -1,0 +1,543 @@
+"""D-Bus 与 Gamescope 线协议的离线测试（不需要真机、不需要 D-Bus 服务）。
+
+这里测的是**协议编码/解析**与**安全边界**，不是「Steam 是否真的会抑制休眠」——
+后者只能在真机上验证（见 RESULTS.md）。分开的意义是：真机验证回答
+「这个方案行不行」，这些测试回答「代码有没有写错、失败时会不会装成功」。
+"""
+
+import io
+import os
+import socket
+import struct
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import dbusmini
+import gamescope
+
+checks = []
+
+
+def check(name, ok, detail=""):
+    checks.append((name, bool(ok), detail))
+
+
+# ---------------------------------------------------------------------------
+# D-Bus 编码
+# ---------------------------------------------------------------------------
+
+def test_dbus_writer_alignment():
+    """字符串前要 4 对齐，变体前的字段要 8 对齐 —— 错一位整条消息就废。"""
+    w = dbusmini.Writer()
+    w.byte(1)              # 偏移 0，占 1 字节
+    w.string("ab")         # 需要 4 对齐 → 填充 3 字节
+    raw = bytes(w.buf)
+    check("字符串前补齐到 4 字节对齐", len(raw) == 1 + 3 + 4 + 3,
+          "长度 %d" % len(raw))
+    check("补齐内容是 0", raw[1:4] == b"\x00\x00\x00", repr(raw[1:4]))
+
+    w2 = dbusmini.Writer()
+    w2.byte(1)
+    w2.align(8)
+    check("align(8) 补到 8 的倍数", len(w2.buf) == 8, str(len(w2.buf)))
+
+
+def test_dbus_signature_and_string_roundtrip():
+    w = dbusmini.Writer()
+    w.signature("ss")
+    w.string("hello")
+    w.u32(42)
+    data = bytes(w.buf)
+
+    r = dbusmini.Reader(data)
+    sig = r.signature()
+    text = r.string()
+    num = r.u32()
+    check("签名读回正确", sig == "ss", sig)
+    check("字符串读回正确", text == "hello", text)
+    check("u32 读回正确", num == 42, str(num))
+
+
+def test_dbus_message_roundtrip():
+    """构造一条消息，再解析回来，验证头部布局。"""
+    fields = [(dbusmini._F_PATH, "o", "/ScreenSaver"),
+              (dbusmini._F_INTERFACE, "s", "org.freedesktop.ScreenSaver"),
+              (dbusmini._F_MEMBER, "s", "Inhibit"),
+              (dbusmini._F_DESTINATION, "s", "org.freedesktop.ScreenSaver"),
+              (dbusmini._F_SIGNATURE, "g", "ss")]
+    body_w = dbusmini.Writer()
+    body_w.value("s", "who")
+    body_w.value("s", "why")
+    msg = dbusmini.build_message(dbusmini.METHOD_CALL, 7, fields, bytes(body_w.buf))
+
+    check("消息长度是 8 的倍数", len(msg) % 8 == 0, str(len(msg) % 8))
+
+    head, rest = msg[:16], msg[16:]
+    fields_len = struct.unpack("<I", head[12:16])[0]
+    pad = (-(16 + fields_len)) % 8
+    payload = rest[:fields_len + pad + (len(msg) - 16 - fields_len - pad)]
+    parsed = dbusmini._parse_message(head, payload)
+
+    check("解析出的类型是 METHOD_CALL", parsed.type == dbusmini.METHOD_CALL,
+          str(parsed.type))
+    check("解析出的序列号正确", parsed.serial == 7, str(parsed.serial))
+    check("解析出的签名正确", parsed.signature == "ss", parsed.signature)
+
+    r = parsed.reader()
+    check("body 第一个参数正确", r.string() == "who")
+    check("body 第二个参数正确", r.string() == "why")
+
+
+def test_dbus_rejects_bad_input():
+    """坏数据必须报错，不能静默返回垃圾。"""
+    try:
+        dbusmini.Reader(b"\x02\x00").string()
+        check("截断的字符串抛错", False, "没报错")
+    except dbusmini.DbusError:
+        check("截断的字符串抛错", True)
+
+    try:
+        dbusmini._parse_message(b"B" + b"\x00" * 15, b"")
+        check("大端序被拒绝", False, "没报错")
+    except dbusmini.DbusError:
+        check("大端序被拒绝", True)
+
+    w = dbusmini.Writer()
+    try:
+        w.value("a", 1)
+        check("不支持的参数类型抛错", False, "没报错")
+    except dbusmini.DbusError:
+        check("不支持的参数类型抛错", True)
+
+
+def test_dbus_connect_failure_is_reported():
+    """连不上总线要抛 DbusError，不能假装连上了。"""
+    if not hasattr(socket, "AF_UNIX"):
+        check("连不上时抛错（本平台无 AF_UNIX，改为验证错误信息）", True)
+        try:
+            dbusmini.connect("/nonexistent/bus/socket", timeout=1.0)
+            check("无 AF_UNIX 时也抛 DbusError", False, "没报错")
+        except dbusmini.DbusError:
+            check("无 AF_UNIX 时也抛 DbusError", True)
+        return
+    try:
+        dbusmini.connect("/nonexistent/bus/socket", timeout=1.0)
+        check("连不上时抛错", False, "没报错")
+    except dbusmini.DbusError as e:
+        check("连不上时抛错", "cannot connect" in str(e), str(e))
+
+
+def test_dbus_connection_closed_state():
+    """关闭后调用必须报错 —— 否则调用方会以为抑制还在生效。"""
+    class FakeSock:
+        def settimeout(self, v):
+            pass
+
+        def sendall(self, data):
+            pass
+
+        def close(self):
+            pass
+
+    conn = dbusmini.Connection(FakeSock(), ":1.0")
+    conn.close()
+    check("closed 属性为真", conn.closed is True)
+    try:
+        conn.call("a", "/b", "c", "D")
+        check("关闭后调用抛错", False, "没报错")
+    except dbusmini.DbusError:
+        check("关闭后调用抛错", True)
+    check("重复 close 不崩", (conn.close() or True))
+
+
+# ---------------------------------------------------------------------------
+# Gamescope 线协议
+# ---------------------------------------------------------------------------
+
+def test_gamescope_wire_string():
+    raw = gamescope._wire_string(b"gamescope_control")
+    n = struct.unpack("=I", raw[:4])[0]
+    check("wire_string 长度含结尾 NUL", n == len(b"gamescope_control") + 1, str(n))
+    check("wire_string 总长是 4 的倍数", len(raw) % 4 == 0, str(len(raw) % 4))
+
+    back, nxt = gamescope._read_string(raw, 0)
+    check("wire_string 读回一致", back == b"gamescope_control")
+    check("wire_string 读回偏移正确", nxt == len(raw), str(nxt))
+
+
+def test_gamescope_rejects_bad_socket_names():
+    """只接受 gamescope-N，绝不把任意路径当 socket。"""
+    for bad in ("gamescope", "gamescope-", "gamescope-x", "other-0",
+                "../gamescope-0", "gamescope-0/evil"):
+        ok = bool(gamescope._SOCKET_RE.match(bad))
+        check("拒绝非法 socket 名 %r" % bad, not ok)
+    for good in ("gamescope-0", "gamescope-12"):
+        check("接受合法 socket 名 %r" % good,
+              bool(gamescope._SOCKET_RE.match(good)))
+
+
+def test_gamescope_constants():
+    """常量必须与上游协议一致，写错就会关错屏或关不掉。"""
+    check("内屏标志是 1", gamescope.INTERNAL_PANEL == 0x1)
+    check("外屏标志是 2", gamescope.EXTERNAL_PANEL == 0x2)
+    check("sleep 标志是 1", gamescope.SLEEP == 0x1)
+    check("wake 标志是 2", gamescope.WAKE == 0x2)
+    check("display_sleep 需要 v4", gamescope.DISPLAY_SLEEP_VERSION == 4)
+
+
+def test_gamescope_find_socket_errors_are_clear():
+    """找不到 socket 时要给出能看懂的原因，而不是空指针。"""
+    saved = os.environ.get("XDG_RUNTIME_DIR")
+    try:
+        os.environ["XDG_RUNTIME_DIR"] = "/nonexistent-runtime-dir"
+        try:
+            gamescope.find_socket()
+            check("运行时目录缺失时报错", False, "没报错")
+        except gamescope.GamescopeError as e:
+            check("运行时目录缺失时报错", "runtime directory is missing" in str(e), str(e))
+    finally:
+        if saved is None:
+            os.environ.pop("XDG_RUNTIME_DIR", None)
+        else:
+            os.environ["XDG_RUNTIME_DIR"] = saved
+
+
+def test_gamescope_unavailable_is_not_an_exception():
+    """`available()` 必须返回 bool，绝不能把异常抛给调用方。"""
+    saved = os.environ.get("XDG_RUNTIME_DIR")
+    try:
+        os.environ["XDG_RUNTIME_DIR"] = "/nonexistent-runtime-dir"
+        check("available() 返回 False 而不是抛错",
+              gamescope.available() is False)
+        d = gamescope.describe()
+        check("describe() 带 error 说明", bool(d.get("error")), str(d))
+        check("describe() available 为 False", d.get("available") is False)
+        r = gamescope.sleep_panel()
+        check("sleep_panel() 失败时返回 ok=False", r.get("ok") is False, str(r))
+        r2 = gamescope.wake_panel()
+        check("wake_panel() 失败时返回 ok=False", r2.get("ok") is False, str(r2))
+    finally:
+        if saved is None:
+            os.environ.pop("XDG_RUNTIME_DIR", None)
+        else:
+            os.environ["XDG_RUNTIME_DIR"] = saved
+
+
+def test_gamescope_ambiguous_socket_is_refused():
+    """有多个 socket 时必须拒绝，不能瞎猜关错会话。"""
+    if not hasattr(socket, "AF_UNIX"):
+        # 本平台无法创建 Unix socket；用替身验证同样的判定逻辑
+        class FakeEntry:
+            def __init__(self, name):
+                self.name = name
+
+        import stat as _stat
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("gamescope-0", "gamescope-1"):
+                with open(os.path.join(tmp, name), "w") as f:
+                    f.write("")
+            saved = os.environ.get("XDG_RUNTIME_DIR")
+            os.environ["XDG_RUNTIME_DIR"] = tmp
+            saved_lstat = gamescope.os.lstat
+
+            def fake_lstat(path):
+                class Info:
+                    st_mode = _stat.S_IFSOCK | 0o600
+                    st_uid = gamescope._uid()
+                return Info()
+
+            gamescope.os.lstat = fake_lstat
+            try:
+                try:
+                    gamescope.find_socket()
+                    check("多个 socket 时拒绝", False, "没报错")
+                except gamescope.GamescopeError as e:
+                    check("多个 socket 时拒绝", "multiple" in str(e), str(e))
+                picked = gamescope.find_socket("gamescope-1")
+                check("显式指定 socket 可用", picked.endswith("gamescope-1"), picked)
+            finally:
+                gamescope.os.lstat = saved_lstat
+                if saved is None:
+                    os.environ.pop("XDG_RUNTIME_DIR", None)
+                else:
+                    os.environ["XDG_RUNTIME_DIR"] = saved
+        return
+
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in ("gamescope-0", "gamescope-1"):
+            path = os.path.join(tmp, name)
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                sock.bind(path)
+            finally:
+                sock.close()
+        saved = os.environ.get("XDG_RUNTIME_DIR")
+        os.environ["XDG_RUNTIME_DIR"] = tmp
+        try:
+            try:
+                gamescope.find_socket()
+                check("多个 socket 时拒绝", False, "没报错")
+            except gamescope.GamescopeError as e:
+                check("多个 socket 时拒绝", "multiple" in str(e), str(e))
+            # 显式指定则应当能找到
+            picked = gamescope.find_socket("gamescope-1")
+            check("显式指定 socket 可用", picked.endswith("gamescope-1"), picked)
+        finally:
+            if saved is None:
+                os.environ.pop("XDG_RUNTIME_DIR", None)
+            else:
+                os.environ["XDG_RUNTIME_DIR"] = saved
+
+
+# ---------------------------------------------------------------------------
+# 抑制锁：新方案与降级路径
+# ---------------------------------------------------------------------------
+
+def test_inhibit_constants_and_safety():
+    import inhibit
+
+    check("Steam 服务名正确", inhibit.SS_SERVICE == "org.freedesktop.ScreenSaver")
+    check("Steam 对象路径正确", inhibit.SS_PATH == "/ScreenSaver")
+    check("Steam 接口名正确", inhibit.SS_IFACE == "org.freedesktop.ScreenSaver")
+    check("旧方案仍只抑制 idle:sleep", inhibit.DEFAULT_WHAT == "idle:sleep")
+    check("不抑制电源键", "handle-power-key" not in inhibit.DEFAULT_WHAT)
+    check("不抑制合盖", "handle-lid-switch" not in inhibit.DEFAULT_WHAT)
+    check("WHO 非空", bool(inhibit.WHO.strip()))
+    check("WHY 非空", bool(inhibit.WHY.strip()))
+
+
+def test_inhibit_error_translation():
+    """原始报错要翻译成人话，且原始文本保留在 raw 里。"""
+    import inhibit
+
+    hint = inhibit.PERMISSION_DENIED_HINT
+    check("提示里有「休眠」相关说明",
+          "suspend" in hint.lower() or "idle" in hint.lower(), hint)
+    check("提示指向 Steam 的电源设置", "Settings" in hint or "Power" in hint, hint)
+
+    denied = inhibit._explain_failure("Failed to inhibit: Access denied as requested")
+    check("access denied 映射到权限说明", denied == hint, denied)
+
+    unauth = inhibit._explain_failure("Call to Inhibit failed: Not authorized")
+    check("not authorized 映射到权限说明", unauth == hint, unauth)
+
+    missing = inhibit._explain_failure("systemd-inhibit not found")
+    check("缺失 systemd-inhibit 有专门说明", missing != hint, missing)
+
+    unknown = inhibit._explain_failure("something unexpected")
+    check("未知错误保留原文", "something unexpected" in unknown, unknown)
+
+
+def test_inhibit_status_shape():
+    """status() 的字段前端要用，缺一个就显示不出来。"""
+    import inhibit
+
+    inh = inhibit.Inhibitor()
+    st = inh.status()
+    for key in ("available", "held", "what", "seconds", "starts", "failures",
+                "last_error", "logind", "mechanism", "steam_available"):
+        check("Inhibitor.status() 有 %s" % key, key in st, str(sorted(st)))
+
+    steam = inhibit.SteamInhibitor()
+    sst = steam.status()
+    for key in ("available", "held", "cookie", "mechanism"):
+        check("SteamInhibitor.status() 有 %s" % key, key in sst, str(sorted(sst)))
+
+    logind = inhibit.LogindInhibitor()
+    lst = logind.status()
+    for key in ("available", "held", "mechanism"):
+        check("LogindInhibitor.status() 有 %s" % key, key in lst, str(sorted(lst)))
+
+
+def test_inhibit_release_when_not_held():
+    """没持有时释放必须安全返回，不能抛错。"""
+    import asyncio
+    import inhibit
+
+    async def go():
+        inh = inhibit.Inhibitor()
+        r = await inh.release("test")
+        check("未持有时 release 不抛错", r.get("ok") is True, str(r))
+        check("未持有时 was_held 为 False", r.get("was_held") is False, str(r))
+
+        r2 = await inh.hold()
+        check("没有 Steam 也没有 logind 时 hold 失败", r2.get("ok") is False, str(r2))
+        check("失败时带 error 说明", bool(r2.get("error")), str(r2))
+        check("失败时带 raw 原文", bool(r2.get("raw")), str(r2))
+        check("失败时不报告机制", r2.get("mechanism") == "", str(r2))
+
+    asyncio.run(go())
+
+
+def test_inhibit_falls_back_to_logind():
+    """Steam 不可用时应当真的去试 logind，而不是直接放弃。"""
+    import asyncio
+    import inhibit
+
+    tried = {"steam": 0, "logind": 0}
+
+    class FakeSteam(inhibit.SteamInhibitor):
+        async def hold(self):
+            tried["steam"] += 1
+            return {"ok": False, "error": "no steam", "raw": "no steam",
+                    "mechanism": "steam"}
+
+    class FakeLogind(inhibit.LogindInhibitor):
+        async def hold(self, what=inhibit.DEFAULT_WHAT):
+            tried["logind"] += 1
+            return {"ok": True, "what": what, "error": "", "mechanism": "logind"}
+
+    async def go():
+        inh = inhibit.Inhibitor()
+        inh._steam = FakeSteam()
+        inh._logind = FakeLogind()
+        r = await inh.hold()
+        check("Steam 失败后尝试 logind", tried["logind"] == 1, str(tried))
+        check("logind 成功时返回 ok", r.get("ok") is True, str(r))
+        check("机制标记为 logind", r.get("mechanism") == "logind", str(r))
+
+    asyncio.run(go())
+
+
+# ---------------------------------------------------------------------------
+# Dimmer：真关屏与降级
+# ---------------------------------------------------------------------------
+
+def test_dimmer_prefers_gamescope():
+    """Gamescope 可用时必须走真关屏，不能先去压亮度。"""
+    import asyncio
+    import screen
+
+    called = {"sleep": 0, "brightness": 0}
+
+    async def fake_write_brightness(v, dev=None):
+        called["brightness"] += 1
+        return v
+
+    def fake_sleep_panel(preferred=None):
+        called["sleep"] += 1
+        return {"ok": True, "connector": "eDP-1", "error": ""}
+
+    saved_sleep = screen.gamescope.sleep_panel
+    saved_bright = screen.write_brightness
+    screen.gamescope.sleep_panel = fake_sleep_panel
+    screen.write_brightness = fake_write_brightness
+    try:
+        async def go():
+            d = screen.Dimmer()
+            r = await d.dim()
+            check("走 Gamescope 关屏", r.get("method") == "gamescope", str(r))
+            check("报告真关屏", r.get("panel_off") is True, str(r))
+            check("没有去压亮度", called["brightness"] == 0, str(called))
+            check("记录 connector", r.get("connector") == "eDP-1", str(r))
+            check("dimmed 为真", d.dimmed is True)
+
+            r2 = await d.restore("test")
+            check("恢复后 dimmed 为假", d.dimmed is False)
+            check("恢复后清掉 panel_off", d._panel_off is False)
+
+        asyncio.run(go())
+    finally:
+        screen.gamescope.sleep_panel = saved_sleep
+        screen.write_brightness = saved_bright
+
+
+def test_dimmer_falls_back_when_gamescope_missing():
+    """Gamescope 不可用时降级压亮度，并且如实标注「不是真关屏」。"""
+    import asyncio
+    import screen
+
+    def fake_sleep_panel(preferred=None):
+        return {"ok": False, "error": "no socket"}
+
+    async def fake_write_brightness(v, dev=None):
+        return v
+
+    saved_sleep = screen.gamescope.sleep_panel
+    saved_bright = screen.write_brightness
+    saved_bl = screen.write_bl_power
+    screen.gamescope.sleep_panel = fake_sleep_panel
+    screen.write_brightness = fake_write_brightness
+
+    async def fake_bl(on, dev=None):
+        return (False, "permission denied")
+
+    screen.write_bl_power = fake_bl
+    try:
+        async def go():
+            d = screen.Dimmer()
+            r = await d.dim()
+            check("降级路径 method 不是 gamescope",
+                  r.get("method") != "gamescope", str(r))
+            check("降级时 panel_off 为假", r.get("panel_off") is False, str(r))
+            check("降级时带 panel_error 说明",
+                  bool(r.get("panel_error")), str(r))
+            # 有背光设备（Deck）时应当尽力关到最低；没有设备（如开发机）
+            # 时返回 ok=False 才是诚实的，不能假装成功
+            if screen.find_backlight():
+                check("降级时 ok 仍为真（尽力了）", r.get("ok") is True, str(r))
+            else:
+                check("没有背光设备时如实失败", r.get("ok") is False, str(r))
+            await d.restore("test")
+
+        asyncio.run(go())
+    finally:
+        screen.gamescope.sleep_panel = saved_sleep
+        screen.write_brightness = saved_bright
+        screen.write_bl_power = saved_bl
+
+
+def test_dimmer_restore_is_safe_when_not_dimmed():
+    import asyncio
+    import screen
+
+    async def go():
+        d = screen.Dimmer()
+        r = await d.restore("noop")
+        check("未息屏时 restore 安全", r.get("ok") is True, str(r))
+        check("未息屏时 restore 说明 not dimmed",
+              r.get("reason") == "not dimmed", str(r))
+
+    asyncio.run(go())
+
+
+def main():
+    for fn in (test_dbus_writer_alignment,
+               test_dbus_signature_and_string_roundtrip,
+               test_dbus_message_roundtrip,
+               test_dbus_rejects_bad_input,
+               test_dbus_connect_failure_is_reported,
+               test_dbus_connection_closed_state,
+               test_gamescope_wire_string,
+               test_gamescope_rejects_bad_socket_names,
+               test_gamescope_constants,
+               test_gamescope_find_socket_errors_are_clear,
+               test_gamescope_unavailable_is_not_an_exception,
+               test_gamescope_ambiguous_socket_is_refused,
+               test_inhibit_constants_and_safety,
+               test_inhibit_error_translation,
+               test_inhibit_status_shape,
+               test_inhibit_release_when_not_held,
+               test_inhibit_falls_back_to_logind,
+               test_dimmer_prefers_gamescope,
+               test_dimmer_falls_back_when_gamescope_missing,
+               test_dimmer_restore_is_safe_when_not_dimmed):
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001
+            check("%s 未抛异常" % fn.__name__, False, "%s: %s" % (type(e).__name__, e))
+
+    bad = [c for c in checks if not c[1]]
+    for name, ok, detail in checks:
+        if not ok:
+            print("FAIL  %s%s" % (name, ("  " + detail) if detail else ""))
+    print("\n%d checks, %d failed" % (len(checks), len(bad)))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

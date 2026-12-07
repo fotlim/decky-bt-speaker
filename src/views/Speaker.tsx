@@ -450,6 +450,12 @@ export function Speaker() {
                 ? t("qam.inhibitFailedBody")
                 : t("qam.dimScreenHint"))}
           </div>
+          {/* v3.4.0：区分「真关屏」与「只是调暗」——两者省电效果差很多 */}
+          {state.screen.dimmed && (
+            <div style={{ fontSize: 11, color: COLORS.dim, margin: "3px 4px 0", lineHeight: 1.5 }}>
+              {state.screen.panel_off ? t("qam.panelOff") : t("qam.panelDimOnly")}
+            </div>
+          )}
         </>
       )}
 

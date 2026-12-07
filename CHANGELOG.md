@@ -4,6 +4,87 @@
 
 ---
 
+## [3.4.0] - 2026-12-07
+
+**真关屏 + 真的不会自动休眠（真机验证）**
+
+这个版本解决的是 v3.3.x 一直没解决的两个实际问题，全部在
+**Steam Deck LCD / SteamOS 3.9.5 / 游戏模式 / 电池供电 / 普通 deck 用户**
+上实测确认。
+
+### 1. 关屏：从「压亮度 + 黑遮罩」改成真正断电关闭
+
+旧方案有两个硬伤：`brightness=0` 会被内核钳制到最小值，屏幕仍微微发亮；
+`bl_power` 是 root 只读，而且即使 `chmod` 后写进去驱动也完全不理。
+所谓「关屏」只是盖了一层黑色遮罩，显示输出一直是 `DPMS On`。
+
+新方案用 Gamescope 的 `display_sleep` 请求（`gamescope.py`，纯标准库实现
+Wayland 线协议）。真机结果：
+
+```
+关屏前: dpms=On  enabled=enabled
+关屏后: dpms=Off enabled=disabled   ← 背光真的灭了
+恢复后: dpms=On  enabled=enabled
+```
+
+只关**内屏**，不动外接屏。Gamescope 不可用时自动降级回压亮度，
+并在界面里明确标注「只是调暗」，不假装成功。
+
+### 2. 防休眠：从拿不到的 logind 锁改成 Steam 自己的抑制
+
+旧方案 `systemd-inhibit --mode=block` 必然被 polkit 拒绝，真机原文：
+
+```
+Failed to inhibit: Access denied as the requested operation requires
+interactive authentication.
+```
+
+这正是用户报的 `access denied`。新方案改用 Steam 在会话总线上提供的
+`org.freedesktop.ScreenSaver.Inhibit`，拿一个 cookie（`inhibit.py`）。
+cookie 的生命周期等于**申请它的那条 D-Bus 连接**，所以用纯标准库的
+`dbusmini.py` 自己持有一条长连接 —— `busctl` 一次性调用退出即释放，无效。
+
+真机对照实验：
+
+| 条件 | 结果 |
+|---|---|
+| 不持 cookie（对照） | 294 秒自动变暗，15 分钟自动休眠 |
+| Valve `LowPowerMode1` 句柄 | 仍按 15 分钟休眠，拦不住 |
+| logind block 锁 | `Access denied` |
+| **持 Steam cookie 17 分钟** | **不变暗、不休眠、音频全程 running** |
+| 持 cookie 时手动挂起 | 仍被允许（`BlockInhibited` 为空） |
+
+### 3. 性能
+
+| 状态 | CPU | 唤醒 | 内存 |
+|---|---|---|---|
+| 空 Python 进程 | 0.000 s | 1 | 12.7 MB |
+| 持 cookie | 0.000 s | 1 | 16.6 MB |
+| 持 cookie + 关屏连接 | 0.000 s | 1 | 18.4 MB |
+
+持 cookie 时**不轮询**，D-Bus 连接空闲时完全阻塞，CPU 占用为零。
+
+### 变更
+
+- 新增 `gamescope.py`：内屏开关，纯标准库 Wayland 实现
+- 新增 `dbusmini.py`：最小 D-Bus 客户端，用于长连接持有 cookie
+- 新增 `tests_dbus.py`：98 项协议编码与安全边界测试
+- `inhibit.py`：新增 `SteamInhibitor`（主路径），`LogindInhibitor` 降为降级路径
+- `screen.py`：`Dimmer.dim()` 优先真关屏，返回新增 `panel_off` / `method`
+- `dimsession.py`：状态新增 `panel_off` / `inhibit_mechanism`
+- 前端：区分「真关屏」与「只是调暗」两种状态
+- 修正 `tests_store.py`：`dbusmini` 曾被误判为第三方包 `dbus`
+
+### 已知限制
+
+- Gamescope 的 `display_sleep` 是**私有协议**，上游明确写了不保证兼容。
+  失败时降级到调暗，不会崩溃。
+- 未验证 OLED 机型、外接显示器、Steam 客户端更新后的长期稳定性。
+- 手动挂起只验证了 `CanSuspend` / `BlockInhibited` 未被改动，
+  没有真的按电源键走一遍。
+
+---
+
 ## [3.3.7] - 2026-12-07
 
 **息屏拿不到抑制锁时，说人话**
