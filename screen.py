@@ -200,7 +200,7 @@ async def write_brightness(value, dev=None):
     """
     dev = dev or find_backlight()
     if not dev:
-        raise BtError("找不到背光设备（/sys/class/backlight 下没有可用的）")
+        raise BtError("No backlight device found (nothing usable under /sys/class/backlight)")
 
     path = os.path.join(dev, "brightness")
     want = int(value)
@@ -219,13 +219,13 @@ async def write_brightness(value, dev=None):
     if not wrote:
         if not os.path.exists(PRIV_WRITE):
             raise BtError(
-                "没有写背光的权限，也找不到 steamos-priv-write 助手。\n"
+                "No permission to write the backlight, and the steamos-priv-write helper was not found.\n"
                 "可以手动执行一次：\n  sudo chmod a+w %s" % path
             )
         rc, out = await run_cmd([PRIV_WRITE, path, str(want)], timeout=12.0)
         if rc != 0:
             raise BtError(
-                "写入背光被拒绝（steamos-priv-write 返回 %d）。" % rc
+                "Writing the backlight was denied (steamos-priv-write returned %d)." % rc
             )
 
     # 3. 回读验证
@@ -390,7 +390,7 @@ class Dimmer:
         self.dimmed = True
         self._bl_power_cut = power_cut
         self._since = asyncio.get_event_loop().time()
-        self._log("息屏：原亮度 %s/%s，bl_power=%s(%s)，brightness 实测 %s（背光彻底关=%s）"
+        self._log("Screen off: original brightness %s/%s, bl_power=%s(%s), measured brightness %s (backlight fully off=%s)"
                   % (self._saved, mx, "已切断" if power_cut else "未切断",
                      method, actual, off))
         return {
@@ -426,11 +426,11 @@ class Dimmer:
             actual = await write_brightness(target, self._dev)
             result = {"ok": actual == target, "actual": actual,
                       "reason": "" if actual == target else "clamped"}
-            self._log("恢复显示%s：目标 %s，实测 %s"
+            self._log("Restoring the display%s: target %s, measured %s"
                       % (("（" + reason + "）") if reason else "", target, actual))
         except BtError as e:
             result = {"ok": False, "actual": -1, "reason": str(e)}
-            self._log("恢复显示失败：%s" % e)
+            self._log("Failed to restore the display: %s" % e)
         finally:
             self.dimmed = False
             self._saved = None

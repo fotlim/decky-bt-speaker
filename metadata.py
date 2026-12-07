@@ -313,7 +313,7 @@ class Metadata:
         lines = [ln for ln in strip_ansi(out).splitlines() if ln.strip()]
         if len(lines) != len(props):
             # 行数对不上：宁可多 fork 几次，也不能把 Status 当成 Position
-            self._log("busctl 多属性输出行数不匹配（%d 行 / %d 属性），退回逐个读取"
+            self._log("busctl multi-property output line count mismatch (%d lines / %d properties); falling back to reading one by one"
                       % (len(lines), len(props)))
             return {}
         return dict(zip(props, [ln.strip() for ln in lines]))
@@ -391,7 +391,7 @@ class Metadata:
 
         if props is None:
             # 所有路径都读不到 = 该设备不支持 AVRCP 或还没开始播放
-            self._log("未找到 %s 的 MediaPlayer 对象（对端可能不支持 AVRCP 元数据）" % mac)
+            self._log("No MediaPlayer object found for %s (the peer may not support AVRCP metadata)" % mac)
             return None
 
         track_raw = props.get("Track")

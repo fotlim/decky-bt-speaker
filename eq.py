@@ -305,9 +305,9 @@ class EqConfig:
             try:
                 if os.path.exists(path):
                     os.remove(path)
-                    self._log("平直模式：已移除 EQ 节点（不创建虚拟 sink）")
+                    self._log("Flat preset: removed the EQ node (no virtual sink is created)")
             except Exception as e:  # noqa: BLE001
-                raise BtError("移除 EQ 配置失败：%s" % e)
+                raise BtError("Failed to remove the EQ config: %s" % e)
             return path
 
         try:
@@ -317,8 +317,8 @@ class EqConfig:
                 f.write(build_conf(preset_key))
             os.replace(tmp, path)
         except Exception as e:  # noqa: BLE001
-            raise BtError("写入 EQ 配置失败：%s" % e)
-        self._log("已写入 EQ 配置（%s）：%s" % (preset_key, path))
+            raise BtError("Failed to write the EQ config: %s" % e)
+        self._log("Wrote the EQ config (%s): %s" % (preset_key, path))
         return path
 
     def apply_custom(self, filters, label="自定义"):
@@ -341,8 +341,8 @@ class EqConfig:
                 f.write(text)
             os.replace(tmp, path)
         except Exception as e:  # noqa: BLE001
-            raise BtError("写入自定义 EQ 失败：%s" % e)
-        self._log("已写入自定义 EQ（%d 段）：%s" % (len(filters), path))
+            raise BtError("Failed to write the custom EQ: %s" % e)
+        self._log("Wrote the custom EQ (%d bands): %s" % (len(filters), path))
         return path
 
     def remove(self):
@@ -350,9 +350,9 @@ class EqConfig:
         try:
             if os.path.exists(path):
                 os.remove(path)
-                self._log("已删除 EQ 配置：%s" % path)
+                self._log("Removed the EQ config: %s" % path)
         except Exception as e:  # noqa: BLE001
-            raise BtError("删除 EQ 配置失败：%s" % e)
+            raise BtError("Failed to delete the EQ config: %s" % e)
         return True
 
     def current_preset(self):

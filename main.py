@@ -194,15 +194,15 @@ def _safe(fn):
     @functools.wraps(fn)
     async def wrapper(self, *args, **kwargs):
         if bt is None:
-            return {_ERR: "后端初始化失败：\n%s" % (_BT_IMPORT_ERR or "bt 模块未加载")}
+            return {_ERR: "Backend initialization failed: \n%s" % (_BT_IMPORT_ERR or "the bt module is not loaded")}
         try:
             return await fn(self, *args, **kwargs)
         except bt.BtError as e:
-            self._log("RPC %s 失败：%s" % (getattr(fn, "__name__", "?"), e))
+            self._log("RPC %s failed: %s" % (getattr(fn, "__name__", "?"), e))
             return {_ERR: str(e)}
         except Exception as e:  # noqa: BLE001
             tb = traceback.format_exc()
-            self._log("RPC %s 异常：\n%s" % (getattr(fn, "__name__", "?"), tb))
+            self._log("RPC %s raised: \n%s" % (getattr(fn, "__name__", "?"), tb))
             return {_ERR: "%s: %s" % (type(e).__name__, e)}
 
     return wrapper
@@ -299,11 +299,11 @@ class Plugin:
                         else:
                             dropped.append(k)
                     if dropped:
-                        self._log("设置项类型不合法，已回退默认值：%s" % ", ".join(dropped))
+                        self._log("Invalid setting type; fell back to the default: %s" % ", ".join(dropped))
                 else:
-                    self._log("设置文件不是 JSON 对象，已忽略并回退默认值")
+                    self._log("The settings file is not a JSON object; ignored it and fell back to defaults")
         except Exception as e:  # noqa: BLE001
-            self._log("读取设置失败（将使用默认值）：%s" % e)
+            self._log("Failed to read settings (using defaults): %s" % e)
         self.settings = s
         return s
 
@@ -315,7 +315,7 @@ class Plugin:
                 json.dump(self.settings, f, ensure_ascii=False, indent=2)
             os.replace(tmp, self.settings_path)
         except Exception as e:  # noqa: BLE001
-            self._log("保存设置失败：%s" % e)
+            self._log("Failed to save settings: %s" % e)
 
     # ------------------------------------------------------------------
     # 生命周期
@@ -334,12 +334,12 @@ class Plugin:
             pass
         self.settings_path = os.path.join(runtime, "settings.json")
         self.log_file = os.path.join(logdir, "bt-speaker.log")
-        self._log("插件启动")
+        self._log("Plugin started")
 
         self._load_settings()
 
         if bt is None:
-            self._log("bt 模块导入失败：\n%s" % (_BT_IMPORT_ERR or ""))
+            self._log("Failed to import the bt module: \n%s" % (_BT_IMPORT_ERR or ""))
             return
         self.bz = bt.BlueZ(self._log)
         self.wp = bt.Wp()
@@ -368,7 +368,7 @@ class Plugin:
         ) if dimsession is not None else None)
 
         if not bt.BlueZ.available():
-            self._log("警告：系统里没有 bluetoothctl，蓝牙功能不可用")
+            self._log("Warning: bluetoothctl is not available; Bluetooth features are disabled")
             return
 
         # 恢复上次的设备名
@@ -379,7 +379,7 @@ class Plugin:
                 if info.get("alias") != alias:
                     await self.bz.set_alias(alias)
             except Exception as e:  # noqa: BLE001
-                self._log("恢复设备名失败：%s" % e)
+                self._log("Failed to restore the device name: %s" % e)
 
         if self.settings.get("auto_start", True):
             try:
@@ -387,9 +387,9 @@ class Plugin:
                 await self.bz.power_on()
                 if self.settings.get("discoverable", True):
                     await self.bz.set_discoverable(True)
-                self._log("已自动进入可被发现状态")
+                self._log("Automatically entered discoverable mode")
             except Exception as e:  # noqa: BLE001
-                self._log("自动启动失败：%s" % e)
+                self._log("Auto-start failed: %s" % e)
 
         if self.settings.get("keep_alive", True):
             self._keep_task = asyncio.create_task(self._keep_alive_loop())
@@ -400,7 +400,7 @@ class Plugin:
                 self.sleeper = power.SleepWatcher(self._on_power_event, self._log)
                 await self.sleeper.start()
             except Exception as e:  # noqa: BLE001
-                self._log("睡眠监听启动失败（不影响主功能）：%s" % e)
+                self._log("Failed to start the sleep watcher (main features are unaffected): %s" % e)
                 self.sleeper = None
 
     async def _unload(self):
@@ -426,13 +426,13 @@ class Plugin:
         try:
             await asyncio.wait_for(self._do_unload(), timeout=2.0)
         except asyncio.TimeoutError:
-            self._log("卸载清理超时（已强制继续）")
+            self._log("Unload cleanup timed out (forced to continue)")
         except Exception as e:  # noqa: BLE001
-            self._log("卸载清理异常：%s" % e)
+            self._log("Unload cleanup error: %s" % e)
 
 
     async def _do_unload(self):
-        self._log("插件卸载")
+        self._log("Plugin unloading")
         # 0. 最优先：结束息屏会话。
         #    它内部保证「恢复背光 → 释放抑制锁 → 停定时器」的顺序，
         #    漏掉任何一步都会给用户留下黑屏或无法休眠的机器。
@@ -440,7 +440,7 @@ class Plugin:
             try:
                 await self.dim.shutdown()
             except Exception as e:  # noqa: BLE001
-                self._log("卸载时结束息屏会话失败：%s" % e)
+                self._log("Failed to end the screen-off session during unload: %s" % e)
         # 1. 停后台任务（不 await，避免拖慢）
         if self._keep_task is not None:
             try:
@@ -532,18 +532,18 @@ class Plugin:
             snap["powered"] = bool(info.get("powered"))
             snap["discoverable"] = bool(info.get("discoverable"))
         except Exception as e:  # noqa: BLE001
-            self._log("睡前快照：读取适配器失败 %s" % e)
+            self._log("Pre-sleep snapshot: failed to read the adapter %s" % e)
         try:
             for d in await self.bz.list_devices("Connected"):
                 snap["connected"].append(d["mac"])
                 self.settings["last_device"] = d["mac"]
         except Exception as e:  # noqa: BLE001
-            self._log("睡前快照：读取已连接设备失败 %s" % e)
+            self._log("Pre-sleep snapshot: failed to read connected devices %s" % e)
         if snap["connected"]:
             self._save_settings()
         self._pre_sleep = snap
         self._log(
-            "睡前快照：powered=%s discoverable=%s 已连接=%d"
+            "Pre-sleep snapshot: powered=%s discoverable=%s connected=%d"
             % (snap["powered"], snap["discoverable"], len(snap["connected"]))
         )
 
@@ -561,7 +561,7 @@ class Plugin:
         try:
             info = await self.bz.show(force=True)
         except Exception as e:  # noqa: BLE001
-            self._log("唤醒恢复：读取适配器失败 %s" % e)
+            self._log("Resume restore: failed to read the adapter %s" % e)
             return
 
         # 1. 上电
@@ -570,7 +570,7 @@ class Plugin:
                 await self.bz.power_on()
                 actions.append("上电")
             except Exception as e:  # noqa: BLE001
-                self._log("唤醒恢复：上电失败 %s" % e)
+                self._log("Resume restore: failed to power on %s" % e)
 
         # 2. agent
         if not self.bz.agent_alive():
@@ -578,7 +578,7 @@ class Plugin:
                 await self.bz.start_agent()
                 actions.append("重启配对 agent")
             except Exception as e:  # noqa: BLE001
-                self._log("唤醒恢复：agent 重启失败 %s" % e)
+                self._log("Resume restore: failed to restart the agent %s" % e)
 
         # 3. 可发现
         if snap.get("discoverable", self.settings.get("discoverable", True)):
@@ -588,7 +588,7 @@ class Plugin:
                     await self.bz.set_discoverable(True)
                     actions.append("恢复可发现")
             except Exception as e:  # noqa: BLE001
-                self._log("唤醒恢复：可发现失败 %s" % e)
+                self._log("Resume restore: failed to enable discoverability %s" % e)
 
         # 4. 重连
         candidates = list(snap.get("connected") or [])
@@ -603,9 +603,9 @@ class Plugin:
                 await self.bz.device_action(mac, "connect")
                 actions.append("重连 %s" % (d.get("name") or mac))
             except Exception as e:  # noqa: BLE001
-                self._log("唤醒恢复：重连 %s 失败 %s" % (mac, e))
+                self._log("Resume restore: failed to reconnect %s %s" % (mac, e))
 
-        self._log("唤醒恢复完成：%s" % ("、".join(actions) if actions else "无需操作"))
+        self._log("Resume restore finished: %s" % ("、".join(actions) if actions else "无需操作"))
         self._pre_sleep = None
 
     async def _keep_alive_loop(self):
@@ -637,7 +637,7 @@ class Plugin:
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001
-                self._log("保活循环异常：%s" % e)
+                self._log("Keep-alive loop error: %s" % e)
 
     async def _keep_discoverable(self):
         """确保 agent 活着、适配器一直可被发现。
@@ -650,11 +650,11 @@ class Plugin:
             try:
                 await self.bz.start_agent()
             except Exception as e:  # noqa: BLE001
-                self._log("保活：agent 重启失败 %s" % e)
+                self._log("Keep-alive: failed to restart the agent %s" % e)
         info = await self.bz.show(force=True)
         if info.get("powered") and not info.get("discoverable"):
             await self.bz.set_discoverable(True)
-            self._log("保活：重新打开可被发现")
+            self._log("Keep-alive: re-enabled discoverability")
 
     # ------------------------------------------------------------------
     # 静音守卫
@@ -674,7 +674,7 @@ class Plugin:
                 text = await self.wp.status_text()
                 active = nodes is not None and nodes.has_external_source(text)
         except Exception as e:  # noqa: BLE001
-            self._log("静音检查失败：%s" % e)
+            self._log("Silence check failed: %s" % e)
             return
 
         if not self.guard.observe(active):
@@ -688,9 +688,9 @@ class Plugin:
         for d in connected:
             try:
                 await self.bz.device_action(d["mac"], "disconnect")
-                self._log("静音自动断开：%s" % d["name"])
+                self._log("Auto-disconnect on silence: %s" % d["name"])
             except Exception as e:  # noqa: BLE001
-                self._log("静音自动断开 %s 失败：%s" % (d["mac"], e))
+                self._log("Auto-disconnect on silence failed for %s: %s" % (d["mac"], e))
         self.guard.reset()
 
     # ------------------------------------------------------------------
@@ -735,7 +735,7 @@ class Plugin:
         try:
             val = factory()
         except Exception as e:  # noqa: BLE001
-            self._log("缓存 %s 计算失败：%s" % (key, e))
+            self._log("Cache computation failed for %s: %s" % (key, e))
             val = hit[1] if hit is not None else None
         self._cache_put(key, ttl, val)
         return val
@@ -778,7 +778,7 @@ class Plugin:
             try:
                 val = await factory()
             except Exception as e:  # noqa: BLE001
-                self._log("缓存 %s 计算失败：%s" % (key, e))
+                self._log("Cache computation failed for %s: %s" % (key, e))
                 # 失败不写缓存，只回退到旧值（让下次调用重试）
                 return hit[1] if hit is not None else None
             self._cache_put(key, ttl, val)
@@ -836,7 +836,7 @@ class Plugin:
                     if self.norm is not None:
                         live["norm"] = self.norm.observe(detail["volume"])
         except Exception as e:  # noqa: BLE001
-            self._log("读取音量失败：%s" % e)
+            self._log("Failed to read the volume: %s" % e)
         return vol, sink, live, status_text
 
     async def _read_devices(self):
@@ -846,7 +846,7 @@ class Plugin:
             connected = await self.bz.list_devices("Connected")
             paired = await self.bz.list_devices("Paired")
         except Exception as e:  # noqa: BLE001
-            self._log("读取设备列表失败：%s" % e)
+            self._log("Failed to read the device list: %s" % e)
         return connected, paired
 
     async def _read_codec(self):
@@ -858,7 +858,7 @@ class Plugin:
                 if prof:
                     codec = dict(focus.summarize_profile(prof), profile=prof)
             except Exception as e:  # noqa: BLE001
-                self._log("读取编码器失败：%s" % e)
+                self._log("Failed to read the codec: %s" % e)
         return codec
 
     @_safe
@@ -952,7 +952,7 @@ class Plugin:
                     "via": ("node" if by_node else ("profile" if by_profile else "")),
                 }
             except Exception as e:  # noqa: BLE001
-                self._log("读取 A2DP 状态失败：%s" % e)
+                self._log("Failed to read the A2DP state: %s" % e)
                 a2dp_state = {"ready": False, "profile": "", "available": [],
                               "reason": "error: %s" % e, "via": ""}
 
@@ -1001,7 +1001,7 @@ class Plugin:
             try:
                 track = await self.meta.read_first([d["mac"] for d in connected])
             except Exception as e:  # noqa: BLE001
-                self._log("读取元数据失败：%s" % e)
+                self._log("Failed to read metadata: %s" % e)
 
         return {
             "ok": err is None,
@@ -1133,7 +1133,7 @@ class Plugin:
             try:
                 await self.bz.start_agent()
             except Exception as e:  # noqa: BLE001
-                self._log("配对前启动 agent 失败：%s" % e)
+                self._log("Failed to start the pairing agent before pairing: %s" % e)
         await self.bz.device_action(mac, "pair")
         try:
             await self.bz.device_action(mac, "trust")
@@ -1158,7 +1158,7 @@ class Plugin:
             try:
                 await self.bz.start_agent()
             except Exception as e:  # noqa: BLE001
-                self._log("扫描前启动 agent 失败：%s" % e)
+                self._log("Failed to start the agent before scanning: %s" % e)
         await self.bz.start_discovery(sec)
         return {"ok": True, "scanning": True, "seconds": sec}
 
@@ -1234,7 +1234,7 @@ class Plugin:
                 try:
                     a2 = await a2dp.wait_for_sink(mac_n, self._log)
                 except Exception as e:  # noqa: BLE001
-                    self._log("等待 A2DP 就绪异常：%s" % e)
+                    self._log("Error while waiting for A2DP to become ready: %s" % e)
                     a2 = {"ready": False, "seconds": 0.0, "profile": "",
                           "reason": "error: %s" % e}
             result["a2dp"] = a2
@@ -1294,7 +1294,7 @@ class Plugin:
                     "detail": "这张卡没有 a2dp-sink profile",
                     "available": card.get("available", [])}
         ok, out = await a2dp.set_profile(card.get("name", ""), target)
-        self._log("强制切换 A2DP：%s -> %s（%s）"
+        self._log("Forced A2DP switch: %s -> %s (%s)"
                   % (card.get("active") or "无", target, "成功" if ok else "失败"))
         return {
             "ok": ok,
@@ -1357,7 +1357,7 @@ class Plugin:
             await self.wp.set_volume(g)
             applied.append("总音量 -> %d%%" % round(g * 100))
         except Exception as e:  # noqa: BLE001
-            self._log("增益：设置总音量失败 %s" % e)
+            self._log("Gain: failed to set the master volume %s" % e)
 
         # 2. 外部源节点（手机推流）—— 同样直接设绝对值
         src_id = None
@@ -1375,7 +1375,7 @@ class Plugin:
                 await self.wp.set_volume_of(src_id, g)
                 applied.append("外部音源 -> %d%%" % round(g * 100))
             except Exception as e:  # noqa: BLE001
-                self._log("增益：设置外部源音量失败 %s" % e)
+                self._log("Gain: failed to set the external source volume %s" % e)
 
         # 3. 若推流方是电脑，额外再给一档
         #
@@ -1398,10 +1398,10 @@ class Plugin:
                 await self.wp.set_volume_of(src_id, extra)
                 applied.append("电脑推流额外增益 -> %d%%" % round(extra * 100))
             except Exception as e:  # noqa: BLE001
-                self._log("增益：电脑额外增益失败 %s" % e)
+                self._log("Gain: extra gain for computers failed %s" % e)
 
         warn = g > 1.0
-        self._log("一键增益 %s（对端 %s）：%s" % (g, peer, "、".join(applied) or "无操作"))
+        self._log("One-tap gain %s (peer %s): %s" % (g, peer, "、".join(applied) or "无操作"))
         return {
             "ok": True,
             "gain": g,
@@ -1469,13 +1469,13 @@ class Plugin:
             await self.wp.set_volume(1.0)
             applied.append("总音量 -> 100%")
         except Exception as e:  # noqa: BLE001
-            self._log("抗卡顿：设置音量失败 %s" % e)
+            self._log("Anti-stutter: failed to set the volume %s" % e)
 
         # 3. 生效
         await self.wpcfg.restart()
         applied.append("WirePlumber 已重启")
 
-        self._log("一键抗卡顿：%s" % "、".join(applied))
+        self._log("One-tap anti-stutter: %s" % "、".join(applied))
         return {"ok": True, "applied": applied}
 
     # ------------------------------------------------------------------
@@ -1586,9 +1586,9 @@ class Plugin:
         try:
             await self.wp.set_volume_of(source_id, 1.0)
             self._auto_gain_done = True
-            self._log("自动增益（一次性）：外部源 %.0f%% -> 100%%" % (current_volume * 100))
+            self._log("Auto-gain (one-shot): external source %.0f%% -> 100%%" % (current_volume * 100))
         except Exception as e:  # noqa: BLE001
-            self._log("自动增益失败：%s" % e)
+            self._log("Auto-gain failed: %s" % e)
 
     # ------------------------------------------------------------------
     # RPC：音频焦点
@@ -1617,14 +1617,14 @@ class Plugin:
                 await self.foc.set_autoswitch(False)
                 applied.append("关闭自动切通话模式")
             except Exception as e:  # noqa: BLE001
-                self._log("设置 autoswitch 失败：%s" % e)
+                self._log("Failed to set autoswitch: %s" % e)
         elif mode == "coexist":
             try:
                 await self.foc.set_autoswitch(False)
                 applied.append("关闭自动切通话模式")
             except Exception:
                 pass
-        self._log("焦点模式切换为 %s（%s）" % (mode, "、".join(applied) or "无附加操作"))
+        self._log("Audio focus mode switched to %s (%s)" % (mode, "、".join(applied) or "无附加操作"))
         return {"ok": True, "mode": mode, "applied": applied}
     # ------------------------------------------------------------------
     # RPC：静音守卫 / 音量归一化
@@ -1641,7 +1641,7 @@ class Plugin:
             self.guard = silence.SilenceGuard(sec, self._log)
         else:
             self.guard.configure(sec)
-        self._log("静音自动断开设为 %d 秒" % sec)
+        self._log("Auto-disconnect on silence set to %d s" % sec)
         return {"ok": True, "timeout": sec, "enabled": sec > 0}
 
     @_safe
@@ -1738,10 +1738,10 @@ class Plugin:
                 ["env"] + env_args + ["systemctl", "--user", "restart", unit], timeout=20.0
             )
             if rc == 0:
-                self._log("PipeWire 已重启（%s，带 XDG_RUNTIME_DIR）" % unit)
+                self._log("PipeWire restarted (%s, with XDG_RUNTIME_DIR)" % unit)
                 return True
             tail = (out or "").strip().splitlines()
-            self._log("重启 %s 失败：%s" % (unit, tail[-1] if tail else "?"))
+            self._log("Failed to restart %s: %s" % (unit, tail[-1] if tail else "?"))
 
         # 方案 2：sudo -n 兜底（配了免密 sudo 才行，失败就跳过）
         for unit in ("pipewire", "pipewire.service"):
@@ -1750,7 +1750,7 @@ class Plugin:
                     ["sudo", "-n", "systemctl", "restart", unit], timeout=20.0
                 )
                 if rc == 0:
-                    self._log("PipeWire 已通过 sudo 重启（%s）" % unit)
+                    self._log("PipeWire restarted via sudo (%s)" % unit)
                     return True
             except bt.BtError:
                 break
@@ -1846,7 +1846,7 @@ class Plugin:
             try:
                 await self.bz.set_discoverable(bool(value))
             except Exception as e:  # noqa: BLE001
-                self._log("立即应用 discoverable 失败（保活循环会重试）：%s" % e)
+                self._log("Failed to apply discoverable immediately (the keep-alive loop will retry): %s" % e)
         return {"ok": True, "settings": self.settings}
 
     # ------------------------------------------------------------------

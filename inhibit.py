@@ -100,7 +100,7 @@ class Inhibitor:
         if not exe:
             self.failures += 1
             self.last_error = "systemd-inhibit not found"
-            self._log("阻止休眠失败：系统里没有 systemd-inhibit")
+            self._log("Failed to inhibit sleep: systemd-inhibit is not available")
             return {"ok": False, "what": "", "error": self.last_error}
 
         # 用绝对路径，避免 systemd-inhibit 内部 execvp 找不到 sleep
@@ -127,7 +127,7 @@ class Inhibitor:
         except Exception as e:  # noqa: BLE001
             self.failures += 1
             self.last_error = "failed to start systemd-inhibit: %s" % e
-            self._log("阻止休眠失败：%s" % self.last_error)
+            self._log("Failed to inhibit sleep: %s" % self.last_error)
             return {"ok": False, "what": "", "error": self.last_error}
 
         # 没权限 / 参数不支持时 systemd-inhibit 会立刻退出。
@@ -149,7 +149,7 @@ class Inhibitor:
                 pass
             self.failures += 1
             self.last_error = detail or ("systemd-inhibit exited with %s" % proc.returncode)
-            self._log("阻止休眠失败（--what=%s）：%s" % (what, self.last_error))
+            self._log("Failed to inhibit sleep (--what=%s): %s" % (what, self.last_error))
             return {"ok": False, "what": "", "error": self.last_error}
 
         self._proc = proc
@@ -157,7 +157,7 @@ class Inhibitor:
         self._since = time.time()
         self.starts += 1
         self.last_error = ""
-        self._log("已获取休眠抑制锁（--what=%s）" % what)
+        self._log("Acquired the sleep inhibitor lock (--what=%s)" % what)
         return {"ok": True, "what": what, "already": False, "error": ""}
 
     async def release(self, reason=""):
@@ -171,7 +171,7 @@ class Inhibitor:
             proc.kill()
         except Exception:  # noqa: BLE001
             pass
-        self._log("已释放休眠抑制锁%s" % (("（" + reason + "）") if reason else ""))
+        self._log("Released the sleep inhibitor lock%s" % (("（" + reason + "）") if reason else ""))
         return {"ok": True, "was_held": True}
 
 

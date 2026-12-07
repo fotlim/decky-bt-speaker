@@ -75,7 +75,7 @@ class Focus:
             timeout=8.0,
         )
         if rc != 0:
-            raise BtError("设置 autoswitch 失败：%s" % (out or "").strip())
+            raise BtError("Failed to set autoswitch: %s" % (out or "").strip())
         self._log("autoswitch-to-headset-profile = %s" % value)
         return True
 

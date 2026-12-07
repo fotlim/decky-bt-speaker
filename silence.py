@@ -65,7 +65,7 @@ class SilenceGuard:
             return False
         if (now - self._last_active) >= self.timeout_sec:
             self._was_active = False
-            self._log("静音已持续 %d 秒，触发自动断开" % self.timeout_sec)
+            self._log("Silence has lasted %d s; triggering auto-disconnect" % self.timeout_sec)
             return True
         return False
 
@@ -163,7 +163,7 @@ class Normalizer:
         if abs(delta) >= VOLUME_JUMP_THRESHOLD:
             self.jump_count += 1
             result["jumped"] = True
-            self._log("外部源音量跳变：%.2f -> %.2f" % (self._last, vol))
+            self._log("External source volume jumped: %.2f -> %.2f" % (self._last, vol))
         self._last = vol
         return result
 

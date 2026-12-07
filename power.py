@@ -81,7 +81,7 @@ class SleepWatcher:
     async def start(self):
         backend = self._pick_backend()
         if not backend:
-            raise BtError("系统里没有 busctl 或 gdbus，无法监听睡眠事件")
+            raise BtError("Neither busctl nor gdbus is available; cannot watch for sleep events")
         self.backend = backend
         argv = self._argv(backend)
         exe = which(argv[0])
@@ -93,10 +93,10 @@ class SleepWatcher:
                 stderr=asyncio.subprocess.STDOUT,
             )
         except Exception as e:  # noqa: BLE001
-            raise BtError("启动睡眠监听失败（%s）：%s" % (backend, e))
+            raise BtError("Failed to start the sleep watcher (%s): %s" % (backend, e))
         self._stop = False
         self._task = asyncio.create_task(self._pump())
-        self._log("睡眠监听已启动（%s）" % backend)
+        self._log("Sleep watcher started (%s)" % backend)
         return True
 
     async def stop(self, quick=False):
@@ -126,7 +126,7 @@ class SleepWatcher:
                     await asyncio.wait_for(proc.wait(), 1.0)
                 except Exception:
                     pass
-        self._log("睡眠监听已停止")
+        self._log("Sleep watcher stopped")
 
     def alive(self):
         return self._proc is not None and self._proc.returncode is None
@@ -178,19 +178,19 @@ class SleepWatcher:
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
-            self._log("睡眠监听读取异常：%s" % e)
+            self._log("Sleep watcher read error: %s" % e)
         finally:
             if not self._stop:
-                self._log("睡眠监听进程已退出")
+                self._log("Sleep watcher process exited")
 
     async def _dispatch(self, sleeping):
         self.event_count += 1
         self.last_event = ("sleep" if sleeping else "resume", time.time())
-        self._log("捕获到 %s 事件" % ("睡眠" if sleeping else "唤醒"))
+        self._log("Captured the %s event" % ("睡眠" if sleeping else "唤醒"))
         try:
             await self._on_event(sleeping)
         except Exception as e:  # noqa: BLE001
-            self._log("睡眠/唤醒回调异常：%s" % e)
+            self._log("Sleep/wake callback error: %s" % e)
 
 
 async def wait_resume_settle():

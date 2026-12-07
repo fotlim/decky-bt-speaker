@@ -391,7 +391,7 @@ async def wait_for_sink(mac=None, log=None, max_wait=MAX_WAIT,
         if by_profile or by_node:
             prof = (card or {}).get("active", "")
             via = "node" if by_node else "profile"
-            _log("A2DP 就绪：%.1fs，profile=%s，依据=%s" % (elapsed, prof, via))
+            _log("A2DP ready after %.1fs: profile=%s, via=%s" % (elapsed, prof, via))
             return {
                 "ready": True,
                 "seconds": round(elapsed, 1),
@@ -413,7 +413,7 @@ async def wait_for_sink(mac=None, log=None, max_wait=MAX_WAIT,
                 ok, out = await set_profile(card.get("name", ""), target)
                 repaired = True
                 tried_profile = target
-                _log("A2DP 未就绪（%.1fs，当前 %s），主动切到 %s -> %s"
+                _log("A2DP not ready after %.1fs (current profile %s); switching to %s -> %s"
                      % (elapsed, card.get("active") or "无", target,
                         "成功" if ok else "失败：" + out))
 
@@ -422,7 +422,7 @@ async def wait_for_sink(mac=None, log=None, max_wait=MAX_WAIT,
                 "profile-off" if (last_card.get("active") or "off").lower() == "off"
                 else "wrong-profile"
             )
-            _log("A2DP 等待超时（%.1fs）：%s，当前 profile=%s"
+            _log("A2DP wait timed out after %.1fs: %s, current profile=%s"
                  % (elapsed, reason, (last_card or {}).get("active") or "无"))
             return {
                 "ready": False,

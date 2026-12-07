@@ -136,7 +136,7 @@ class DimSession:
                 inh = await self._inhibitor.hold()
             except Exception as e:  # noqa: BLE001
                 inh = {"ok": False, "what": "", "error": str(e)}
-                self._log("获取休眠抑制锁异常：%s" % e)
+                self._log("Failed to acquire the sleep inhibitor lock: %s" % e)
 
         # 2. 再关屏
         r = await self._dimmer.dim()
@@ -156,12 +156,12 @@ class DimSession:
             try:
                 await self._dimmer.restore(reason)
             except Exception as e:  # noqa: BLE001
-                self._log("恢复背光失败：%s" % e)
+                self._log("Failed to restore the backlight: %s" % e)
         if self._inhibitor is not None:
             try:
                 await self._inhibitor.release(reason)
             except Exception as e:  # noqa: BLE001
-                self._log("释放休眠抑制失败：%s" % e)
+                self._log("Failed to release the sleep inhibitor lock: %s" % e)
         self._stop_guard()
         return {"ok": True, "dimmed": False}
 
@@ -194,7 +194,7 @@ class DimSession:
                     tick += 1
                     # 1. 超时兜底
                     if self._dimmer.timed_out():
-                        self._log("息屏超过 %d 秒，自动恢复（兜底保护）"
+                        self._log("Screen-off exceeded %d s; restoring automatically (safety net)"
                                   % self._screen.MAX_DIM_SECONDS)
                         await self.exit("超时兜底")
                         break
@@ -205,7 +205,7 @@ class DimSession:
             except asyncio.CancelledError:
                 pass
             except Exception as e:  # noqa: BLE001
-                self._log("息屏兜底定时器异常：%s" % e)
+                self._log("Screen-off safety timer error: %s" % e)
 
         self._guard_task = asyncio.create_task(_guard())
 
@@ -240,12 +240,12 @@ class DimSession:
                 continue
             if info.get("connected"):
                 continue
-            self._log("息屏期间检测到 %s 断开，尝试重连" % (info.get("name") or mac))
+            self._log("Detected %s disconnected while the screen was off; reconnecting" % (info.get("name") or mac))
             try:
                 await self._bz.device_action(mac, "connect")
-                self._log("息屏期间重连 %s 成功" % (info.get("name") or mac))
+                self._log("Reconnected %s while the screen was off" % (info.get("name") or mac))
             except Exception as e:  # noqa: BLE001
-                self._log("息屏期间重连 %s 失败：%s" % (mac, e))
+                self._log("Failed to reconnect %s while the screen was off: %s" % (mac, e))
 
     # -- 生命周期 -------------------------------------------------------
     async def shutdown(self):

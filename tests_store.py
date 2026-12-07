@@ -208,11 +208,52 @@ def test_shell_injection():
     check("没有 shell=True / os.system / os.popen", not hits, str(hits))
 
 
+
+def test_backend_strings_english():
+    """后端面向用户的字符串必须是英文。
+
+    背景（PR #1206，审核者 ynhhoJ 提出）：
+    「You are using a lot of Chinese strings/text in your code... I'm worried
+    that most of the users wouldn't be able to read the logs in Chinese and fix
+    the issue by themselves」
+
+    确实如此。这些字符串有两条路到达用户：
+
+    1. `_log()` 写入 `~/homebrew/logs/Bluetooth-Speaker/bt-speaker.log`，
+       是用户自助排查问题时唯一能看的东西
+    2. `_safe` 装饰器把 `str(e)` 原样回传给前端并弹 toast，
+       所以 `raise BtError("中文")` 会直接显示在界面上
+
+    界面文案本身走 i18n（EN/ZH 各 239 个 key），不受此约束。
+    这里只查后端 .py 里的 `_log()` 和 `raise *Error()` 字面量。
+    """
+    import io as _io
+    import os as _os
+    import re as _re
+
+    files = [f for f in sorted(_os.listdir('.'))
+             if f.endswith('.py') and not f.startswith('test')
+             and f not in ('_decky_stub.py', 'pack.py')]
+
+    zh = _re.compile(r'[\u4e00-\u9fff]')
+    bad = []
+    for f in files:
+        src = _io.open(f, encoding='utf-8').read()
+        for m in _re.finditer(r'_log\(\s*([\x27"])(.*?)\1', src):
+            if zh.search(m.group(2)):
+                bad.append((f, 'log', m.group(2)[:60]))
+        for m in _re.finditer(
+                r'raise\s+\w*Error\(\s*([\x27"])([^\x27"]*[\u4e00-\u9fff][^\x27"]*)\1',
+                src):
+            bad.append((f, 'raise', m.group(2)[:60]))
+
+    check("后端没有面向用户的中文字符串（日志 / 异常）", not bad, str(bad[:5]))
+
 def main():
     for fn in (test_manifests, test_license, test_no_build_artifacts_in_git,
                test_required_dirs_absent_or_used, test_lockfile,
                test_no_remote_binary, test_backend_stdlib_only,
-               test_shell_injection):
+               test_shell_injection, test_backend_strings_english):
         fn()
     print()
     if FAILED:

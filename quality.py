@@ -217,8 +217,8 @@ class QualityConfig:
             self._write_atomic(self.resample_path(),
                                build_resample_conf(preset_key))
         except Exception as e:  # noqa: BLE001
-            raise BtError("写入音质配置失败：%s" % e)
-        self._log("已写入音质配置（%s）：%s" % (preset_key, path))
+            raise BtError("Failed to write the audio quality config: %s" % e)
+        self._log("Wrote the audio quality config (%s): %s" % (preset_key, path))
         return path
 
     def remove(self):
@@ -226,14 +226,14 @@ class QualityConfig:
         try:
             if os.path.exists(path):
                 os.remove(path)
-                self._log("已删除音质配置：%s" % path)
+                self._log("Removed the audio quality config: %s" % path)
             # 重采样文件也要一起删，否则「恢复默认」只恢复了一半
             rp = self.resample_path()
             if os.path.exists(rp):
                 os.remove(rp)
-                self._log("已删除重采样配置：%s" % rp)
+                self._log("Removed the resampler config: %s" % rp)
         except Exception as e:  # noqa: BLE001
-            raise BtError("删除音质配置失败：%s" % e)
+            raise BtError("Failed to remove the audio quality config: %s" % e)
         return True
 
     def current(self):

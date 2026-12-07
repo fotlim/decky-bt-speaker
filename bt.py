@@ -68,7 +68,7 @@ class BlueZ:
             ["busctl", "set-property", "org.bluez", path, iface, prop, sig, value]
         )
         if rc != 0:
-            raise BtError("设置 %s 失败：%s" % (prop, (out or "").strip() or "未知错误"))
+            raise BtError("Failed to set %s: %s" % (prop, (out or "").strip() or "未知错误"))
         return True
 
     # -- 适配器 -----------------------------------------------------------
@@ -96,7 +96,7 @@ class BlueZ:
             return cached
         rc, out = await self._ctl("show")
         if rc != 0 and "No default controller" in out:
-            raise BtError("没有找到蓝牙适配器（No default controller）")
+            raise BtError("No Bluetooth adapter found (no default controller)")
         kv = parse_kv(out)
         m = re.search(r"Controller\s+([0-9A-Fa-f:]{17})", out)
         data = {
@@ -198,14 +198,14 @@ class BlueZ:
         try:
             rc, out = await run_cmd(["rfkill", "unblock", "bluetooth"], timeout=8.0)
         except BtError as e:
-            raise BtError("rfkill 不可用：%s" % e)
+            raise BtError("rfkill is not available: %s" % e)
         if rc != 0:
             raise BtError(
-                "解除 rfkill 阻挡失败：%s\n"
+                "Failed to unblock rfkill: %s\n"
                 "这需要 root 权限，请手动执行：sudo rfkill unblock bluetooth"
                 % (out or "").strip()
             )
-        self._log("已执行 rfkill unblock bluetooth")
+        self._log("Ran rfkill unblock bluetooth")
         self._show_cache = (0.0, None)
         return True
 
@@ -250,15 +250,15 @@ class BlueZ:
             self._show_cache = (0.0, None)
             return True
         except Exception as e:  # noqa: BLE001
-            self._log("还原 DiscoverableTimeout 失败：%s" % e)
+            self._log("Failed to restore DiscoverableTimeout: %s" % e)
             return False
 
     async def set_alias(self, alias):
         alias = (alias or "").strip()
         if not alias:
-            raise BtError("设备名不能为空")
+            raise BtError("The device name cannot be empty")
         if len(alias) > 40:
-            raise BtError("设备名太长（最多 40 个字符）")
+            raise BtError("The device name is too long (40 characters max)")
         await self.resolve_adapter()
         try:
             await self._busctl_set(self.adapter_path, "org.bluez.Adapter1", "Alias", "s", alias)
@@ -322,11 +322,11 @@ class BlueZ:
     async def info(self, mac):
         mac = normalize_mac(mac)
         if not mac:
-            raise BtError("设备地址不合法")
+            raise BtError("Invalid device address")
 
         rc, out = await self._ctl("info", mac)
         if rc != 0:
-            raise BtError("读取设备 %s 信息失败" % mac)
+            raise BtError("Failed to read information for device %s" % mac)
         kv = parse_kv(out)
         name = kv.get("Name", "")
         alias = kv.get("Alias", "")
@@ -374,7 +374,7 @@ class BlueZ:
         """
         mac = normalize_mac(mac)
         if not mac:
-            raise BtError("设备地址不合法")
+            raise BtError("Invalid device address")
 
         action = (action or "").strip().lower()
 
@@ -382,13 +382,13 @@ class BlueZ:
         if action == "alias":
             new_name = (value or "").strip()
             if not new_name:
-                raise BtError("别名不能为空")
+                raise BtError("The alias cannot be empty")
             if len(new_name) > 64:
-                raise BtError("别名太长（最多 64 个字符）")
+                raise BtError("The alias is too long (64 characters max)")
             rc, out = await self._ctl("set-alias", mac, new_name, timeout=15.0)
             if rc != 0 or "Failed" in (out or ""):
                 tail = (out or "").strip().splitlines()
-                raise BtError("设置别名失败：%s" % (tail[-1] if tail else "未知错误"))
+                raise BtError("Failed to set the alias: %s" % (tail[-1] if tail else "未知错误"))
             self._show_cache = (0.0, None)
             return True
 
@@ -403,7 +403,7 @@ class BlueZ:
             "unblock": ["unblock", mac],
         }
         if action not in mapping:
-            raise BtError("不支持的操作：%s" % action)
+            raise BtError("Unsupported operation: %s" % action)
 
         rc, out = await self._ctl(*mapping[action], timeout=25.0)
         low = (out or "").lower()
@@ -413,7 +413,7 @@ class BlueZ:
         failed = ("failed" in low) or (rc != 0 and not any(b and b in low for b in benign))
         if failed and not any(b and b in low for b in benign):
             tail = (out or "").strip().splitlines()
-            raise BtError("%s 失败：%s" % (action, tail[-1] if tail else "未知错误"))
+            raise BtError("%s failed: %s" % (action, tail[-1] if tail else "未知错误"))
         self._show_cache = (0.0, None)
         return True
 
@@ -455,11 +455,11 @@ class BlueZ:
                 pass
             finally:
                 self._scan_running = False
-                self._log("扫描结束（%d 秒）" % timeout)
+                self._log("Scan finished (%d s)" % timeout)
 
         self._scan_running = True
         self._scan_task = asyncio.create_task(_run())
-        self._log("开始扫描（%d 秒）" % timeout)
+        self._log("Starting scan (%d s)" % timeout)
         return True
 
     async def stop_discovery(self):
@@ -544,14 +544,14 @@ class BlueZ:
         """配对 + 信任（信任后设备可以自动重连）。"""
         mac = normalize_mac(mac)
         if not mac:
-            raise BtError("设备地址不合法")
+            raise BtError("Invalid device address")
 
         # 确保 agent 就绪，否则配对请求无人应答
         if not self.agent_registered():
             try:
                 await self.start_agent()
             except BtError as e:
-                self._log("配对前启动 agent 失败：%s" % e)
+                self._log("Failed to start the pairing agent before pairing: %s" % e)
 
         try:
             await self.device_action(mac, "pair")
@@ -559,10 +559,10 @@ class BlueZ:
             msg = str(e).lower()
             # 「AlreadyExists」说明本来就配过，不算失败
             if "alreadyexists" in msg or "already exists" in msg:
-                self._log("设备已配对：%s" % mac)
+                self._log("Device paired: %s" % mac)
             else:
                 raise BtError(
-                    "配对失败：%s\n"
+                    "Pairing failed: %s\n"
                     "如果提示配对码/通行密钥不正确，请点「修复配对」，"
                     "或在手机端先「忘记」这个设备再重试。" % e
                 )
@@ -576,7 +576,7 @@ class BlueZ:
         try:
             await self.device_action(mac, "connect")
         except BtError as e:
-            self._log("配对成功但连接失败（可稍后手动连）：%s" % e)
+            self._log("Paired successfully but the connection failed (you can connect manually later): %s" % e)
 
         self._show_cache = (0.0, None)
         return True
@@ -599,7 +599,7 @@ class BlueZ:
         """
         mac = normalize_mac(mac)
         if not mac:
-            raise BtError("设备地址不合法")
+            raise BtError("Invalid device address")
 
         try:
             await self._ctl("disconnect", mac, timeout=10.0)
@@ -612,8 +612,8 @@ class BlueZ:
             msg = tail[-1] if tail else "未知错误"
             if "does not exist" in msg.lower() or "not available" in msg.lower():
                 return True
-            raise BtError("删除设备记录失败：%s" % msg)
-        self._log("已删除设备记录（含绑定密钥）：%s" % mac)
+            raise BtError("Failed to remove the device record: %s" % msg)
+        self._log("Removed the device record including its link key: %s" % mac)
         return True
 
     async def repair(self, mac):
@@ -623,9 +623,9 @@ class BlueZ:
         """
         mac = normalize_mac(mac)
         if not mac:
-            raise BtError("设备地址不合法")
+            raise BtError("Invalid device address")
 
-        self._log("开始修复配对：%s" % mac)
+        self._log("Repairing pairing for %s" % mac)
         await self.forget_device(mac)
         await self.stop_agent()
         await asyncio.sleep(0.4)
@@ -634,14 +634,14 @@ class BlueZ:
             await self.device_action(mac, "pair")
         except BtError as e:
             raise BtError(
-                "已清除旧记录，但重新配对失败：%s\n"
+                "Cleared the old record, but re-pairing failed: %s\n"
                 "请在手机端也「忘记」这个设备，然后重新搜索配对。" % e
             )
         try:
             await self.device_action(mac, "trust")
         except BtError:
             pass
-        self._log("修复配对完成：%s" % mac)
+        self._log("Pairing repair finished: %s" % mac)
         return True
     async def start_agent(self):
         """常驻 bluetoothctl 注册 NoInputNoOutput agent。
@@ -665,7 +665,7 @@ class BlueZ:
 
         exe = which("bluetoothctl")
         if not exe:
-            raise BtError("系统里找不到 bluetoothctl")
+            raise BtError("bluetoothctl is not available on this system")
 
         proc = await self._spawn_agent(exe)
         self._agent_proc = proc
@@ -681,9 +681,9 @@ class BlueZ:
                 break
 
         if self._agent_ready:
-            self._log("配对 agent 已就绪（NoInputNoOutput，已注册）")
+            self._log("Pairing agent ready (NoInputNoOutput, registered)")
         else:
-            self._log("警告：配对 agent 未能确认注册，配对可能需要手动确认")
+            self._log("Warning: the pairing agent could not confirm registration; pairing may need manual confirmation")
 
         # 额外保险：把本适配器的可配对打开
         try:
@@ -710,9 +710,9 @@ class BlueZ:
             await asyncio.sleep(0.35)
             if proc.returncode is None:
                 return proc
-            self._log("--agent 参数不被支持（进程立即退出），退回 stdin 方式")
+            self._log("The --agent option is unsupported (the process exited immediately); falling back to stdin")
         except Exception as e:  # noqa: BLE001
-            self._log("--agent 启动失败：%s，退回 stdin 方式" % e)
+            self._log("--agent failed to start: %s; falling back to stdin" % e)
 
         # 方式 2：stdin 发命令
         _env = dict(os.environ)
@@ -729,7 +729,7 @@ class BlueZ:
             proc.stdin.write(b"default-agent\n")
             await proc.stdin.drain()
         except Exception as e:  # noqa: BLE001
-            self._log("agent 命令写入失败：%s" % e)
+            self._log("Failed to write to the agent command pipe: %s" % e)
         return proc
 
     async def _reply(self, text):
@@ -742,7 +742,7 @@ class BlueZ:
             await proc.stdin.drain()
             return True
         except Exception as e:  # noqa: BLE001
-            self._log("agent 回复失败：%s" % e)
+            self._log("Failed to send the agent reply: %s" % e)
             return False
 
     async def _pump_agent(self, proc):
@@ -760,7 +760,7 @@ class BlueZ:
                 # --- 注册状态 ---
                 if "agent registered" in low:
                     self._agent_ready = True
-                    self._log("[agent] 已注册")
+                    self._log("[agent] registered")
                     continue
 
                 # --- 兜底：自动确认配对请求 ---
@@ -768,15 +768,15 @@ class BlueZ:
                 # 仍会发出 Confirmation 请求，此时必须回复 yes，否则配对卡住。
                 if any(k in low for k in ("request confirmation", "confirm passkey",
                                           "authorize service", "authorize")):
-                    self._log("[agent] 收到配对确认请求，自动同意：%s" % text)
+                    self._log("[agent] confirmation request received, auto-accepting: %s" % text)
                     await self._reply("yes")
                     continue
                 if "enter pin code" in low or "request pin" in low:
-                    self._log("[agent] 收到 PIN 请求，回复 0000：%s" % text)
+                    self._log("[agent] PIN request received, replying 0000: %s" % text)
                     await self._reply("0000")
                     continue
                 if "request passkey" in low:
-                    self._log("[agent] 收到 Passkey 请求，回复 000000：%s" % text)
+                    self._log("[agent] passkey request received, replying 000000: %s" % text)
                     await self._reply("000000")
                     continue
 
@@ -787,10 +787,10 @@ class BlueZ:
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
-            self._log("agent 读取异常：%s" % e)
+            self._log("Agent read error: %s" % e)
         finally:
             self._agent_ready = False
-            self._log("配对 agent 已退出")
+            self._log("Pairing agent exited")
 
     def agent_alive(self):
         return self._agent_proc is not None and self._agent_proc.returncode is None
@@ -825,7 +825,7 @@ class BlueZ:
                 proc.kill()
             except Exception:
                 pass
-            self._log("配对 agent 已强制结束（快速卸载）")
+            self._log("Pairing agent force-stopped (fast unload)")
             return
 
         # 正常路径：礼貌地请它退出，最多等 1.5 秒
@@ -843,7 +843,7 @@ class BlueZ:
                 proc.kill()
             except Exception:
                 pass
-        self._log("配对 agent 已停止")
+        self._log("Pairing agent stopped")
 
 
 # ---------------------------------------------------------------------------
@@ -1202,8 +1202,8 @@ class WpConfig:
                 f.write(WP_CONF_TEMPLATE.format(name=WP_CONF_NAME))
             os.replace(tmp, path)
         except Exception as e:  # noqa: BLE001
-            raise BtError("写入 WirePlumber 配置失败：%s" % e)
-        self._log("已写入 %s" % path)
+            raise BtError("Failed to write the WirePlumber config: %s" % e)
+        self._log("Wrote %s" % path)
         return path
 
     def remove(self):
@@ -1211,9 +1211,9 @@ class WpConfig:
         try:
             if os.path.exists(path):
                 os.remove(path)
-                self._log("已删除 %s" % path)
+                self._log("Removed %s" % path)
         except Exception as e:  # noqa: BLE001
-            raise BtError("删除 WirePlumber 配置失败：%s" % e)
+            raise BtError("Failed to remove the WirePlumber config: %s" % e)
         return True
 
     # ------------------------------------------------------------------
@@ -1251,9 +1251,9 @@ class WpConfig:
             if os.path.exists(path):
                 os.remove(path)
                 removed.append(path)
-                self._log("卸载：已删除 %s" % path)
+                self._log("Unload: removed %s" % path)
         except Exception as e:  # noqa: BLE001
-            errors.append("删除 WirePlumber 配置失败：%s" % e)
+            errors.append("Failed to remove the WirePlumber config: %s" % e)
             self._log(errors[-1])
         return {"removed": removed, "errors": errors}
 
@@ -1276,9 +1276,9 @@ class WpConfig:
                 tail = (out2 or out or "").strip().splitlines()
                 uid = env.get("XDG_RUNTIME_DIR", "/run/user/1000").split("/")[-1]
                 raise BtError(
-                    "重启 WirePlumber 失败：%s\n"
+                    "Failed to restart WirePlumber: %s\n"
                     "请手动执行：XDG_RUNTIME_DIR=/run/user/%s systemctl --user restart wireplumber"
                     % (tail[-1] if tail else "未知错误", uid)
                 )
-        self._log("WirePlumber 已重启")
+        self._log("WirePlumber restarted")
         return True

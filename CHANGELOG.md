@@ -4,6 +4,52 @@
 
 ---
 
+## [3.3.6] - 2026-12-07
+
+**后端所有面向用户的字符串改为英文**
+
+来源：PR #1206 审核者 `ynhhoJ` 的提问。
+
+> You are using a lot of Chinese strings/text in your code.
+> I'm worried that most of the users wouldn't be able to read the logs in
+> Chinese and fix the issue by themselves...
+> I will wait for answer to understand if I should make a review to this plugin
+
+**这个意见是对的。** 这些字符串有两条路到达用户：
+
+1. `_log()` 写入 `~/homebrew/logs/Bluetooth-Speaker/bt-speaker.log` ——
+   这是用户自助排查问题时唯一能看的东西
+2. `_safe` 装饰器把 `str(e)` 原样回传给前端并弹 toast ——
+   所以 `raise BtError("中文")` 会直接显示在界面上
+
+英文用户看不懂，确实没法自己修。
+
+### 改动范围
+
+| 类别 | 数量 |
+| --- | --- |
+| `_log()` 日志字符串 | 126 处 |
+| `raise *Error()` 异常信息 | 39 处 |
+| **合计** | **165 处** |
+
+涉及 12 个模块：`a2dp` / `bt` / `dimsession` / `eq` / `focus` / `inhibit` /
+`main` / `metadata` / `output` / `power` / `quality` / `screen` / `silence`。
+
+### 没有改的部分
+
+**界面文案不动。** 前端已经走 i18n（EN / ZH 各 239 个 key），
+中文用户看到的仍然是完整中文界面。这次只改后端输出。
+
+### 新增回归测试
+
+`tests_store.py` 增加 `test_backend_strings_english`：
+扫描所有后端 `.py`，断言 `_log()` 和 `raise *Error()` 的字面量里
+不含中文字符。以后新增代码如果混入中文会立刻失败。
+
+7 个测试套件全绿。
+
+---
+
 ## [3.3.5] - 2026-12-05
 
 **只保留一个真正有效的修复，删掉一次方向错误的尝试**

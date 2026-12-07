@@ -239,12 +239,12 @@ class CombineConfig:
                 f.write(text)
             os.replace(tmp, path)
         except Exception as e:  # noqa: BLE001
-            raise BtError("写入配置失败：%s" % e)
+            raise BtError("Failed to write the config: %s" % e)
         return path
 
     def apply(self, enabled, sink_names=None):
         path = self._write(self.conf_path(), build_combine_conf(enabled, sink_names))
-        self._log("多输出同步：%s -> %s" % ("开启" if enabled else "关闭", path))
+        self._log("Multi-output sync: %s -> %s" % ("开启" if enabled else "关闭", path))
         return path
 
     def remove(self):
@@ -252,14 +252,14 @@ class CombineConfig:
         try:
             if os.path.exists(path):
                 os.remove(path)
-                self._log("已删除多输出配置：%s" % path)
+                self._log("Removed the multi-output config: %s" % path)
         except Exception as e:  # noqa: BLE001
-            raise BtError("删除多输出配置失败：%s" % e)
+            raise BtError("Failed to remove the multi-output config: %s" % e)
         return True
 
     def apply_latency(self, profile_key):
         path = self._write(self.latency_path(), build_latency_conf(profile_key))
-        self._log("延迟档位：%s -> %s" % (profile_key, path))
+        self._log("Latency profile: %s -> %s" % (profile_key, path))
         return path
 
     def remove_latency(self):
@@ -267,9 +267,9 @@ class CombineConfig:
         try:
             if os.path.exists(path):
                 os.remove(path)
-                self._log("已删除延迟配置：%s" % path)
+                self._log("Removed the latency config: %s" % path)
         except Exception as e:  # noqa: BLE001
-            raise BtError("删除延迟配置失败：%s" % e)
+            raise BtError("Failed to remove the latency config: %s" % e)
         return True
 
     def current_latency(self):
