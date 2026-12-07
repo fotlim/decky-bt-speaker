@@ -95,12 +95,16 @@ export function Speaker() {
       const secs = (r.max_seconds || 300) * 1000;
       if (dimTimer.current) clearTimeout(dimTimer.current);
       dimTimer.current = setTimeout(() => { exitDim(); }, secs);
-      // ⚠️ 休眠抑制没拿到 = 息屏后蓝牙一定会断（系统会自己睡下去）。
-      //    必须单独提示，否则用户只会看到「放一会儿歌就断了」的怪现象。
+      // ⚠️ 休眠抑制没拿到 ≠ 息屏失败。
+      //
+      // 屏幕已经关了、音乐还在放，只是「防自动挂起」没拿到（权限限制）。
+      // 真机反馈（PR #1206, Jenomorph）：原来这里把 systemd-inhibit 的原始
+      // 报错直接拼进去，用户看到 `access denied as requested` 完全不懂。
+      // 后端现在把人话放在 `error` 里，原始文本放 `raw`（只给诊断页/日志）。
       if (r.inhibit && r.inhibit.ok === false) {
         toaster.toast({
           title: t("qam.inhibitFailed"),
-          body: (r.inhibit.error || "") + " " + t("qam.inhibitFailedBody"),
+          body: r.inhibit.error || t("qam.inhibitFailedBody"),
         });
       }
     } catch (e) {

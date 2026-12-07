@@ -216,6 +216,34 @@ Phone / PC                          Steam Deck (SteamOS)
 - **No microphone passthrough.** Only A2DP Sink is enabled, not HFP AG.
 - **Turn your phone's volume up** and control volume on the Deck — many phones ignore the sink's volume.
 
+### Screen-off can't stop the Deck from auto-suspending
+
+The "Turn off screen (keep playing)" button turns the panel off and keeps audio
+running. It also tries to take a `systemd-inhibit` lock so the idle timer can't
+suspend the Deck and drop the audio link — and **that lock is refused**, so the
+plugin shows a notice instead of silently pretending everything is fine.
+
+Why: `block` inhibitor locks need polkit authorization, and the default policy
+grants them to processes inside a login session. A Decky plugin backend runs as
+your user but outside the session, so the request is denied. This is an
+architectural limit of Decky, not something the plugin can work around — any
+user-level service taking a `block` lock hits the same wall. (systemd's author
+[describes the same distinction](https://lists.x.org/archives/systemd-devel/2020-January/043940.html):
+a login shell gets the polkit privileges from the default policy, a service
+doesn't.)
+
+**What this means in practice:** the screen does turn off and music keeps
+playing, but if your Deck's idle timeout fires it will still suspend, and the
+audio link drops with it.
+
+**What to do:** while using the Deck as a speaker, raise or disable
+"sleep after idle" in **Steam > Settings > Power**. That's a system setting, so
+it applies whether or not the plugin is running.
+
+We deliberately don't ship a polkit rule for this: it would require the `root`
+flag on the plugin, which is a large trust and review cost for one convenience
+feature.
+
 ### Disabling the plugin does not remove the speaker capability
 
 SteamOS 3.7+ already ships with `a2dp_sink` in WirePlumber's default
@@ -633,6 +661,28 @@ python pack.py          # 打包
 - **编码以 SBC 为主**。AAC / LDAC / aptX 能否协商取决于手机端。
 - **不支持麦克风回传**。只开 A2DP Sink，没开 HFP AG。
 - **建议手机端音量拉满**，由 Deck 侧调 —— 很多手机不把 sink 的音量当回事。
+
+### 息屏无法阻止 Deck 自动挂起
+
+「息屏当音箱（继续播放）」会关掉面板并保持音频。它还会尝试拿一个
+`systemd-inhibit` 锁，防止空闲计时器把 Deck 挂起、断掉音频链路——
+**但这个锁会被拒绝**，所以插件会弹出说明，而不是静默假装一切正常。
+
+原因：`block` 类型的抑制锁需要 polkit 授权，而默认策略只授予登录会话内的
+进程。Decky 插件后端以你的用户身份运行，但在会话之外，所以请求被拒绝。
+这是 Decky 的架构限制，插件绕不过去——任何用户级服务拿 `block` 锁都会遇到
+同样的墙。（systemd 作者
+[描述过同样的区别](https://lists.x.org/archives/systemd-devel/2020-January/043940.html)：
+登录 shell 从默认策略获得 polkit 权限，服务则没有。）
+
+**实际影响**：屏幕确实会关、音乐继续放，但如果 Deck 的闲置超时到了，它仍然
+会挂起，音频链路随之断开。
+
+**怎么办**：把 Deck 当音箱用时，在 **Steam > 设置 > 电源** 里调高或关闭
+「闲置后休眠」。这是系统设置，与插件是否运行无关。
+
+我们刻意不为这个附带 polkit 规则：那需要给插件加 `root` 标志，为了一个便利
+功能付出过大的信任和审核成本。
 
 ### 禁用插件不会让 Deck 失去蓝牙音箱能力
 

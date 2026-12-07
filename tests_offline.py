@@ -1583,6 +1583,46 @@ def test_dimsession():
     check("无 dimmer 时 status 为 None", sess3.status() is None)
 
 
+def test_inhibit_error_translation():
+    """systemd-inhibit 的原始报错要翻译成人话。
+
+    真机反馈（PR #1206, Jenomorph, Beta v4.0.0-2）：
+      点「息屏」后弹 `screen failed to inhibit: access denied as requested`
+
+    这条是 systemd 的原话，普通用户看不懂。根因是 polkit 只把 block 抑制锁
+    授予登录会话内的进程，而 Decky 插件后端在会话之外——这是架构限制，
+    插件绕不过去，所以只能把原因和「怎么办」说清楚。
+    """
+    import inhibit
+
+    hint = inhibit.PERMISSION_DENIED_HINT
+    check("权限提示不提 systemd 原始术语",
+          "access denied" not in hint.lower(), "")
+    check("权限提示说明了屏幕已关",
+          "screen is off" in hint.lower(), "")
+    check("权限提示给出了解决办法",
+          "sleep after idle" in hint.lower(), "")
+
+    denied = inhibit._explain_failure("Failed to inhibit: Access denied as requested")
+    check("access denied 映射到权限提示", denied == hint, "")
+
+    unauth = inhibit._explain_failure("Call to Inhibit failed: Not authorized")
+    check("not authorized 映射到权限提示", unauth == hint, "")
+
+    missing = inhibit._explain_failure("systemd-inhibit not found")
+    check("缺失 systemd-inhibit 有专门说明",
+          "missing" in missing.lower() and missing != hint, "")
+
+    unknown = inhibit._explain_failure("something unexpected")
+    check("未知错误保留原文", "something unexpected" in unknown, "")
+    check("未知错误也给出办法", "sleep after idle" in unknown.lower(), "")
+
+    src = io.open("inhibit.py", encoding="utf-8").read()
+    check("hold 失败返回 raw 字段保留原文", '"raw": self.last_error' in src, "")
+    check("hold 失败返回翻译后的 error",
+          '"error": _explain_failure' in src, "")
+
+
 if __name__ == "__main__":
     for fn in (test_parse_kv, test_mac, test_devices, test_info, test_volume,
                test_sink, test_adapter_flags, test_edge, test_wp_config,
@@ -1590,7 +1630,8 @@ if __name__ == "__main__":
                test_output, test_metadata, test_quality, test_wifi,
                test_screen, test_wp_kernel, test_classify_peer, test_normalize_mac, test_mac_like, test_parse_uuids, test_parse_rssi,
                test_settings_validation, test_power_parse, test_inhibit, test_a2dp,
-               test_dimsession, test_metadata_paths, test_metadata_encoding):
+               test_dimsession, test_metadata_paths, test_metadata_encoding,
+               test_inhibit_error_translation):
         fn()
     print()
     if FAILED:

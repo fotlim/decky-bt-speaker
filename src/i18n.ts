@@ -70,8 +70,8 @@ const EN: Dict = {
   "qam.dimScreen": "Turn off screen (keep playing)",
 
   "qam.dimFailed": "Cannot turn off screen",
-  "qam.inhibitFailed": "Bluetooth may drop while screen is off",
-  "qam.inhibitFailedBody": "The plugin could not stop the system from auto-suspending. Your Deck will sleep on the idle timer and the audio link drops. Turn off \"sleep after idle\" in Steam > Settings > Power, or check systemd-inhibit permissions.",
+  "qam.inhibitFailed": "Screen is off, but auto-suspend is still on",
+  "qam.inhibitFailedBody": "The screen turned off and audio keeps playing. However, the system can still suspend the Deck on idle, which drops the audio link. This is a permission limit: a Decky plugin runs outside the login session, so polkit refuses the auto-suspend lock. To stay awake, raise or disable \"sleep after idle\" in Steam > Settings > Power.",
   "qam.dimKeepAwake": "Auto-suspend is blocked while the screen is off",
   "qam.dimScreenHint": "The screen turns off and the Deck stays awake, so the audio link survives.",
   "qam.playingLabel": "Playing",
@@ -342,8 +342,8 @@ const ZH: Dict = {
   "qam.dimScreen": "息屏当音箱（继续播放）",
 
   "qam.dimFailed": "无法关闭屏幕",
-  "qam.inhibitFailed": "息屏期间蓝牙可能会断",
-  "qam.inhibitFailedBody": "插件没能阻止系统自动休眠。闲置计时器走完 Deck 会睡下去，音频链路随之断开。请在 Steam > 设置 > 电源 里关掉「闲置后休眠」，或检查 systemd-inhibit 权限。",
+  "qam.inhibitFailed": "屏幕已关闭，但自动挂起仍然生效",
+  "qam.inhibitFailedBody": "屏幕已关闭，音乐继续播放。但系统仍可能在闲置后挂起 Deck，音频链路会随之断开。这是权限限制：Decky 插件运行在登录会话之外，polkit 拒绝了防挂起锁。想保持唤醒，请在 Steam > 设置 > 电源 里调高或关闭「闲置后休眠」。",
   "qam.dimKeepAwake": "息屏期间已阻止系统自动休眠",
   "qam.dimScreenHint": "息屏后会保持唤醒，音频链路不会断。",
   "qam.playingLabel": "正在播放",

@@ -4,6 +4,61 @@
 
 ---
 
+## [3.3.7] - 2026-12-07
+
+**息屏拿不到抑制锁时，说人话**
+
+真机反馈（PR #1206，`Jenomorph`，Beta v4.0.0-2）：
+
+> Turn off Screen (keep playing) button does not function,
+> `screen failed to inhibit: access denied as requested`
+
+**功能其实没坏** —— 屏幕关了、音乐还在放。坏的是「防自动挂起」：那个锁
+没拿到，系统仍会在闲置后挂起 Deck，音频链路随之断开。但用户看到的是
+`systemd-inhibit` 的原始报错，完全不知道发生了什么、该怎么办。
+
+### 根因（已查证）
+
+`block` 类型的抑制锁需要 polkit 授权，而**默认策略只授予登录会话内的进程**。
+Decky 插件后端以用户身份运行，但在 logind 会话之外，所以必然被拒。
+
+这是 Decky 的架构限制，不是本插件的 bug —— 任何用户级服务拿 `block` 锁都会
+遇到同样的墙。systemd 作者 Lennart Poettering 描述过同样的区别：
+
+> if you request an inhibitor from a login shell you get policykit privs because
+> of the default policy
+>
+> — https://lists.x.org/archives/systemd-devel/2020-January/043940.html
+
+### 改法：不修「限制」，修「沟通」
+
+**刻意不做**的事：
+
+- 不给插件加 `root` 标志 —— 为了一个便利功能，代价是更严的商店审核和
+  用户的额外信任
+- 不附带 polkit 规则 —— 同样需要 root
+- 不引导用户手动装规则 —— 破坏开箱即用
+
+**实际改动**：
+
+1. 后端新增 `_explain_failure()`，把 `systemd-inhibit` 的原始 stderr 翻译成
+   人话。四种情况分别处理：权限被拒 / 命令缺失 / 空错误 / 未知错误。
+   每种都说明「屏幕已关但可能挂起」+「怎么办」。
+2. `hold()` 的返回值拆成两个字段：`error` 给人看（人话），`raw` 留原文
+   （诊断页和日志仍能看到 `access denied as requested`）。
+3. 前端 toast 不再拼接原始错误，只显示后端给的 `error`。
+4. i18n 文案更新（中英双语）：标题从「蓝牙可能会断」改成「屏幕已关闭，
+   但自动挂起仍然生效」——更准确。
+5. README 补「息屏无法阻止 Deck 自动挂起」一节（中英双语），说明限制、
+   实际影响、以及「在 Steam > 设置 > 电源 里调高或关闭闲置休眠」的解决办法。
+
+### 测试
+
+`tests_offline.py` 新增 `test_inhibit_error_translation`，10 项断言覆盖四种
+错误映射和 `raw`/`error` 字段分离。7 个测试套件全绿。
+
+---
+
 ## [3.3.6] - 2026-12-07
 
 **后端所有面向用户的字符串改为英文**

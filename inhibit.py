@@ -52,6 +52,55 @@ WHY = "Deck is acting as a Bluetooth speaker; suspending would drop the audio li
 # 拉起后等这么久看它有没有立刻失败（没权限 / 参数不支持）
 START_PROBE_SEC = 0.6
 
+# 权限被拒时的用户可读说明。
+#
+# 真机反馈（PR #1206，Jenomorph，Beta v4.0.0-2）：
+#   点「息屏」后弹 `screen failed to inhibit: access denied as requested`
+#
+# 这条是 `systemd-inhibit` 的原话，普通用户看不懂，也不知道后果是什么。
+#
+# 根因（已查证）：`block` 类型的抑制锁要 polkit 授权，而**默认策略只授予
+# 登录会话内的进程**。Decky 插件后端以 deck 用户运行，但不在 logind 会话里，
+# 所以必然被拒。这是 Decky 的架构决定的，不是本插件的 bug —— 任何用户级
+# 服务尝试拿 block 锁都会遇到同样情况。
+#
+# systemd 作者 Lennart Poettering 的说明：
+#   "if you request an inhibitor from a login shell you get policykit privs
+#    because of the default policy"
+#   https://lists.x.org/archives/systemd-devel/2020-January/043940.html
+#
+# 我们不改这个限制：加 root 标志代价太大（商店审核更严、用户需额外信任），
+# 让用户手动装 polkit 规则又破坏开箱即用。所以把「原始错误」翻译成人话，
+# 并把「怎么办」说清楚。
+PERMISSION_DENIED_HINT = (
+    "The screen is off and audio keeps playing, but the system can still suspend "
+    "the Deck on idle, which drops the audio link. This is a permission limit: a "
+    "Decky plugin runs outside the login session, so polkit refuses the "
+    "auto-suspend lock. To stay awake, raise or disable \"sleep after idle\" in "
+    "Steam > Settings > Power while using the Deck as a speaker."
+)
+
+
+def _explain_failure(detail):
+    """把 systemd-inhibit 的原始 stderr 翻译成用户能看懂的一句话。
+
+    保留原始文本放在 `raw` 字段里，供诊断页和日志使用 —— 排查时还是要看原文。
+    """
+    low = (detail or "").lower()
+    if "access denied" in low or "not authorized" in low or "interactive authentication" in low:
+        return PERMISSION_DENIED_HINT
+    if "not found" in low:
+        return ("systemd-inhibit is missing on this system, so the Deck can still "
+                "suspend on idle. Raise or disable \"sleep after idle\" in "
+                "Steam > Settings > Power.")
+    if not detail:
+        return ("The auto-suspend lock could not be taken, so the Deck can still "
+                "suspend on idle. Raise or disable \"sleep after idle\" in "
+                "Steam > Settings > Power.")
+    # 未知原因：如实给出原文，但补一句该怎么办
+    return ("The auto-suspend lock could not be taken (%s). Raise or disable "
+            "\"sleep after idle\" in Steam > Settings > Power if audio drops." % detail)
+
 
 class Inhibitor:
     """持有 / 释放一个 logind 休眠抑制锁。
@@ -101,7 +150,8 @@ class Inhibitor:
             self.failures += 1
             self.last_error = "systemd-inhibit not found"
             self._log("Failed to inhibit sleep: systemd-inhibit is not available")
-            return {"ok": False, "what": "", "error": self.last_error}
+            return {"ok": False, "what": "", "error": _explain_failure(""),
+                    "raw": self.last_error}
 
         # 用绝对路径，避免 systemd-inhibit 内部 execvp 找不到 sleep
         sleeper = which("sleep") or "sleep"
@@ -128,7 +178,8 @@ class Inhibitor:
             self.failures += 1
             self.last_error = "failed to start systemd-inhibit: %s" % e
             self._log("Failed to inhibit sleep: %s" % self.last_error)
-            return {"ok": False, "what": "", "error": self.last_error}
+            return {"ok": False, "what": "", "error": _explain_failure(""),
+                    "raw": self.last_error}
 
         # 没权限 / 参数不支持时 systemd-inhibit 会立刻退出。
         # 这里等一小会儿确认它「站住了」，站住了才说明锁拿到了。
@@ -150,7 +201,9 @@ class Inhibitor:
             self.failures += 1
             self.last_error = detail or ("systemd-inhibit exited with %s" % proc.returncode)
             self._log("Failed to inhibit sleep (--what=%s): %s" % (what, self.last_error))
-            return {"ok": False, "what": "", "error": self.last_error}
+            # `error` 给用户看（人话），`raw` 留给诊断页和日志（systemd 原文）
+            return {"ok": False, "what": "", "error": _explain_failure(self.last_error),
+                    "raw": self.last_error}
 
         self._proc = proc
         self._what = what
