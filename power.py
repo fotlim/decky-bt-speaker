@@ -186,7 +186,7 @@ class SleepWatcher:
     async def _dispatch(self, sleeping):
         self.event_count += 1
         self.last_event = ("sleep" if sleeping else "resume", time.time())
-        self._log("Captured the %s event" % ("睡眠" if sleeping else "唤醒"))
+        self._log("Captured the %s event" % ("sleep" if sleeping else "wake"))
         try:
             await self._on_event(sleeping)
         except Exception as e:  # noqa: BLE001

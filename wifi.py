@@ -109,19 +109,19 @@ def analyze(interfaces):
 def _advice(wifi_24g, wifi_5g):
     if not wifi_24g:
         if wifi_5g:
-            return "Wi-Fi 在 5GHz，与蓝牙不冲突，很好。"
-        return "没有检测到 Wi-Fi 连接（或没有 iw 命令）。"
+            return "Wi-Fi is on 5GHz and does not conflict with Bluetooth. Good."
+        return "No Wi-Fi connection detected (or the iw command is unavailable)."
     names = "、".join(
-        "%s（信道 %s，%s MHz）" % (i.get("ssid") or i.get("interface"),
+        "%s (channel %s, %s MHz)" % (i.get("ssid") or i.get("interface"),
                                   i.get("channel") or "?",
                                   i.get("freq_mhz") or "?")
         for i in wifi_24g
     )
     return (
-        "检测到 2.4GHz Wi-Fi：%s。\n"
-        "蓝牙与 2.4GHz Wi-Fi 共用同一个射频，这是音频卡顿的头号原因。\n"
-        "建议把 Wi-Fi 切到 5GHz（路由器 5G 频段），卡顿通常立刻消失。\n"
-        "如果只能用 2.4GHz：在「设置 → 延迟档位」选「抗卡顿」，或改用 SBC 编码器。"
+        "2.4GHz Wi-Fi detected: %s.\n"
+        "Bluetooth and 2.4GHz Wi-Fi share the same radio; this is the number one cause of audio stutter.\n"
+        "Switching Wi-Fi to 5GHz (your router's 5G band) usually makes the stutter disappear immediately.\n"
+        "If you can only use 2.4GHz: pick the anti-stutter latency profile in Settings, or switch to the SBC codec."
         % names
     )
 
@@ -132,7 +132,7 @@ async def detect():
         return {
             "available": False,
             "risk": "unknown",
-            "advice": "系统里没有 iw 命令，无法检测 Wi-Fi 频段。",
+            "advice": "The iw command is not available, so the Wi-Fi band cannot be detected.",
             "wifi_24g": [],
             "wifi_5g": [],
             "interfaces": [],
@@ -145,7 +145,7 @@ async def detect():
         return {
             "available": False,
             "risk": "unknown",
-            "advice": "读取 Wi-Fi 信息失败（可能没联网或权限不足）。",
+            "advice": "Failed to read Wi-Fi information (possibly offline or insufficient permission).",
             "wifi_24g": [],
             "wifi_5g": [],
             "interfaces": [],

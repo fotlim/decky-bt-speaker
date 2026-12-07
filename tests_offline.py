@@ -329,18 +329,18 @@ def test_focus():
     import focus
 
     check("三种模式齐全", set(focus.MODES) == {"receiver_first", "coexist", "manual"})
-    check("模式有中文标签", focus.Focus.mode_label("coexist") == "与游戏共存")
+    check("模式有英文标签", focus.Focus.mode_label("coexist") == "Coexist with games")
     check("未知模式原样返回", focus.Focus.mode_label("xxx") == "xxx")
 
     # profile 翻译
     cases = [
-        ("a2dp-sink-sbc", ("SBC", "接收")),
-        ("a2dp-sink-sbc_xq", ("SBC-XQ", "接收")),
-        ("a2dp-sink-aac", ("AAC", "接收")),
-        ("a2dp-source-ldac", ("LDAC", "发送")),
-        ("headset-head-unit", ("HFP 通话", "通话")),
-        ("a2dp-sink-sbc_xq", ("SBC-XQ", "接收")),
-        ("hfp-ag", ("HFP 通话", "通话")),
+        ("a2dp-sink-sbc", ("SBC", "receive")),
+        ("a2dp-sink-sbc_xq", ("SBC-XQ", "receive")),
+        ("a2dp-sink-aac", ("AAC", "receive")),
+        ("a2dp-source-ldac", ("LDAC", "send")),
+        ("headset-head-unit", ("HFP call", "call")),
+        ("a2dp-sink-sbc_xq", ("SBC-XQ", "receive")),
+        ("hfp-ag", ("HFP call", "call")),
     ]
     for prof, (want_codec, want_role) in cases:
         r = focus.summarize_profile(prof)
@@ -437,11 +437,11 @@ def test_eq():
     check("配置含 bq_lowshelf", "bq_lowshelf" in conf)
     check("配置含 Audio/Sink", "Audio/Sink" in conf)
     check("占位符已替换", "{name}" not in conf and "{block}" not in conf)
-    check("预设 key 写进注释", "Preset / 预设: bass" in conf)
+    check("预设 key 写进注释", "Preset: bass" in conf)
 
     flat_conf = eq.build_conf("flat")
     check("flat 用空 filters", "filters = [ ]" in flat_conf)
-    check("未知预设回退 flat", "Preset / 预设: flat" in eq.build_conf("nonexistent"))
+    check("未知预设回退 flat", "Preset: flat" in eq.build_conf("nonexistent"))
 
     # 抗削波 clamp（防止增益过头爆音）
     check("含 clamp 抗削波节点", "label = clamp" in conf)
@@ -518,8 +518,8 @@ def test_output():
     check("延迟配置含 bluez_input 匹配", "bluez_input" in conf)
     check("延迟配置含 node.latency", "node.latency" in conf)
     check("延迟配置含 decode-buffer", "bluez5.decode-buffer.latency" in conf)
-    check("档位 key 写进注释", "Profile / 档位: low" in conf)
-    check("未知档位回退 balanced", "Profile / 档位: balanced" in output.build_latency_conf("xxx"))
+    check("档位 key 写进注释", "Profile: low" in conf)
+    check("未知档位回退 balanced", "Profile: balanced" in output.build_latency_conf("xxx"))
 
     # combine-stream
     on = output.build_combine_conf(True)
@@ -534,7 +534,7 @@ def test_output():
 
     off = output.build_combine_conf(False)
     check("关闭时不含模块加载", "libpipewire-module-combine-stream" not in off)
-    check("关闭时标注已关闭", "已关闭" in off)
+    check("关闭时标注已关闭", "off" in off.lower() or "Off" in off)
 
     # 配置生命周期
     old = os.environ.get("XDG_CONFIG_HOME")
@@ -593,9 +593,9 @@ def test_metadata():
     check("缺 Duration 时格式为 0:00", t2["duration"] == "0:00")
 
     # 状态文案
-    check("playing -> 播放中", metadata.status_label("playing") == "播放中")
-    check("paused -> 已暂停", metadata.status_label("paused") == "已暂停")
-    check("stopped -> 已停止", metadata.status_label("stopped") == "已停止")
+    check("playing -> 播放中", metadata.status_label("playing") == "playing")
+    check("paused -> 已暂停", metadata.status_label("paused") == "paused")
+    check("stopped -> 已停止", metadata.status_label("stopped") == "stopped")
     check("未知状态原样返回", metadata.status_label("weird") == "weird")
     check("空状态不崩", metadata.status_label("") == "")
     check("None 状态不崩", metadata.status_label(None) == "")
@@ -629,7 +629,7 @@ def test_quality():
     check("配置含 enable-sbc-xq", "bluez5.enable-sbc-xq = true" in conf)
     check("配置含 hw-volume", "bluez5.hw-volume" in conf)
     check("占位符已替换", "{name}" not in conf and "{codecs}" not in conf)
-    check("预设 key 写进注释", "Preset / 预设: balanced" in conf)
+    check("预设 key 写进注释", "Preset: balanced" in conf)
 
     # ---- 回归：音质配置不能再把 a2dp_sink 加回 hw-volume（v3.3.1）----
     #
@@ -665,7 +665,7 @@ def test_quality():
 
     qconf = quality.build_resample_conf("quality")
     check("quality 预设重采样 15", "resample.quality = 15" in qconf)
-    check("未知预设回退 balanced", "Preset / 预设: balanced" in quality.build_quality_conf("xxx"))
+    check("未知预设回退 balanced", "Preset: balanced" in quality.build_quality_conf("xxx"))
 
     # pactl 解析
     pactl_out = """Card #2
@@ -1155,7 +1155,7 @@ def test_mac_like():
     import re as _re
     check("后端标签不含中文", not _re.search(r"[\u4e00-\u9fff]", disp), "实际: %s" % disp)
     check("有类型时给出类型标签",
-          "手机" in bt.friendly_device_name("", "", "", "0x005a020c", "11:22:33:44:55:66"))
+          "Phone" in bt.friendly_device_name("", "", "", "0x005a020c", "11:22:33:44:55:66"))
 
 
 def test_parse_uuids():

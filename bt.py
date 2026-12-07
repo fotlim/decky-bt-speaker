@@ -68,7 +68,7 @@ class BlueZ:
             ["busctl", "set-property", "org.bluez", path, iface, prop, sig, value]
         )
         if rc != 0:
-            raise BtError("Failed to set %s: %s" % (prop, (out or "").strip() or "未知错误"))
+            raise BtError("Failed to set %s: %s" % (prop, (out or "").strip() or "unknown error"))
         return True
 
     # -- 适配器 -----------------------------------------------------------
@@ -140,7 +140,7 @@ class BlueZ:
     async def _explain_power_failure(self, raw_output):
         """把 bluetoothctl 的含糊报错翻译成能照着做的提示。"""
         tail = (raw_output or "").strip().splitlines()
-        last = tail[-1] if tail else "未知错误"
+        last = tail[-1] if tail else "unknown error"
 
         # 先看适配器状态，判断是 rfkill 还是权限
         state = ""
@@ -154,27 +154,27 @@ class BlueZ:
             rf = await self.rfkill_status()
             detail = ""
             if rf.get("soft"):
-                detail = "软阻挡（Soft blocked）"
+                detail = "soft blocked"
             elif rf.get("hard"):
-                detail = "硬阻挡（Hard blocked）"
+                detail = "hard blocked"
             return (
-                "蓝牙被射频开关阻挡了（%s）。\n"
-                "解决办法（任选其一）：\n"
-                "  1. 游戏模式里用 Steam 自己的开关：Steam 按钮 → 设置 → 蓝牙 → 打开\n"
-                "  2. 终端执行：sudo rfkill unblock bluetooth\n"
-                "原始错误：%s" % (detail or "rfkill", last)
+                "Bluetooth is blocked by an rfkill switch (%s).\n"
+                "Things you can try:\n"
+                "  1. In Game Mode use Steam's own toggle: Steam button -> Settings -> Bluetooth -> on\n"
+                "  2. Or run in a terminal: sudo rfkill unblock bluetooth\n"
+                "Original error: %s" % (detail or "rfkill", last)
             )
 
         if "NotAuthorized" in (raw_output or "") or "not authorized" in (raw_output or "").lower():
             return (
-                "没有权限打开蓝牙（org.bluez.Error.NotAuthorized）。\n"
-                "游戏模式下没有 polkit 授权弹窗，所以需要：\n"
-                "  1. 切到桌面模式，用 KDE 的蓝牙开关打开一次（会弹授权窗口）\n"
-                "  2. 或者终端执行：sudo bluetoothctl power on\n"
-                "原始错误：%s" % last
+                "No permission to power on Bluetooth (org.bluez.Error.NotAuthorized).\n"
+                "Game Mode has no polkit prompt, so you need to either:\n"
+                "  1. Switch to Desktop Mode and use KDE's Bluetooth toggle once (it will prompt for authorization)\n"
+                "  2. Or run in a terminal: sudo bluetoothctl power on\n"
+                "Original error: %s" % last
             )
 
-        return "打开蓝牙失败：%s" % last
+        return "Failed to power on Bluetooth: %s" % last
 
     async def rfkill_status(self):
         """读取 rfkill 的蓝牙阻挡状态。返回 {'soft': bool, 'hard': bool, 'found': bool}。"""
@@ -388,7 +388,7 @@ class BlueZ:
             rc, out = await self._ctl("set-alias", mac, new_name, timeout=15.0)
             if rc != 0 or "Failed" in (out or ""):
                 tail = (out or "").strip().splitlines()
-                raise BtError("Failed to set the alias: %s" % (tail[-1] if tail else "未知错误"))
+                raise BtError("Failed to set the alias: %s" % (tail[-1] if tail else "unknown error"))
             self._show_cache = (0.0, None)
             return True
 
@@ -413,7 +413,7 @@ class BlueZ:
         failed = ("failed" in low) or (rc != 0 and not any(b and b in low for b in benign))
         if failed and not any(b and b in low for b in benign):
             tail = (out or "").strip().splitlines()
-            raise BtError("%s failed: %s" % (action, tail[-1] if tail else "未知错误"))
+            raise BtError("%s failed: %s" % (action, tail[-1] if tail else "unknown error"))
         self._show_cache = (0.0, None)
         return True
 
@@ -609,7 +609,7 @@ class BlueZ:
         self._show_cache = (0.0, None)
         if rc != 0:
             tail = (out or "").strip().splitlines()
-            msg = tail[-1] if tail else "未知错误"
+            msg = tail[-1] if tail else "unknown error"
             if "does not exist" in msg.lower() or "not available" in msg.lower():
                 return True
             raise BtError("Failed to remove the device record: %s" % msg)
@@ -1278,7 +1278,7 @@ class WpConfig:
                 raise BtError(
                     "Failed to restart WirePlumber: %s\n"
                     "请手动执行：XDG_RUNTIME_DIR=/run/user/%s systemctl --user restart wireplumber"
-                    % (tail[-1] if tail else "未知错误", uid)
+                    % (tail[-1] if tail else "unknown error", uid)
                 )
         self._log("WirePlumber restarted")
         return True

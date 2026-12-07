@@ -61,12 +61,12 @@ def reset_cache():
 
 # 播放状态的友好文案
 STATUS_LABELS = {
-    "playing": "播放中",
-    "paused": "已暂停",
-    "stopped": "已停止",
-    "forward-seek": "快进中",
-    "reverse-seek": "快退中",
-    "error": "错误",
+    "playing": "playing",
+    "paused": "paused",
+    "stopped": "stopped",
+    "forward-seek": "forward seeking",
+    "reverse-seek": "backward seeking",
+    "error": "error",
 }
 
 
@@ -170,7 +170,7 @@ def parse_busctl_string(text):
 
     busctl 输出形如：
         s "playing"
-        s "纯音"
+        s "pure tone"
 
     早期代码只做 `strip('"')`，结果得到 `s "playing` ——
     类型前缀 `s ` 和开头引号都留着（真机截图里状态徽章显示的就是这个）。

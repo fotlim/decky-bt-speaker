@@ -28,9 +28,9 @@ from bt import BtError, run_cached, run_cmd, which
 MODES = ("receiver_first", "coexist", "manual")
 
 MODE_LABELS = {
-    "receiver_first": "接收端优先",
-    "coexist": "与游戏共存",
-    "manual": "手动",
+    "receiver_first": "Receiver first",
+    "coexist": "Coexist with games",
+    "manual": "Manual",
 }
 
 
@@ -125,7 +125,7 @@ class Focus:
 
 
 def summarize_profile(profile):
-    """把 profile 名翻译成人话，例如 a2dp-sink-sbc_xq -> {'codec':'SBC-XQ','role':'接收'}。
+    """把 profile 名翻译成人话，例如 a2dp-sink-sbc_xq -> {'codec':'SBC-XQ','role':'receive'}。
 
     注意 PipeWire / PulseAudio 的 profile 命名在不同版本里不统一：
     - `sbc_xq`（下划线）与 `sbc-xq`（连字符）都出现过
@@ -139,11 +139,11 @@ def summarize_profile(profile):
     norm = low.replace("_", "-")
 
     if "a2dp-sink" in norm:
-        role = "接收"
+        role = "receive"
     elif "a2dp-source" in norm:
-        role = "发送"
+        role = "send"
     elif "headset" in norm or "hfp" in norm or "hsp" in norm or "handsfree" in norm:
-        role = "通话"
+        role = "call"
     else:
         role = ""
 
@@ -162,6 +162,6 @@ def summarize_profile(profile):
         if key in norm:
             codec = label
             break
-    if not codec and role == "通话":
-        codec = "HFP 通话"
+    if not codec and role == "call":
+        codec = "HFP call"
     return {"codec": codec, "role": role}

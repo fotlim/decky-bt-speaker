@@ -244,48 +244,48 @@ def _class_label(klass):
     minor = (v >> 2) & 0x3F
 
     if major == 0x01:
-        return "电脑"
+        return "Computer"
     if major == 0x02:
         if minor & 0x08:
-            return "平板"
-        return "手机"
+            return "Tablet"
+        return "Phone"
     if major == 0x04:
         if minor & 0x01:
-            return "耳机"
+            return "Headphones"
         if minor & 0x02:
-            return "音箱"
+            return "Speaker"
         if minor & 0x04:
-            return "麦克风"
-        return "音频设备"
+            return "Microphone"
+        return "Audio device"
     if major == 0x05:
-        return "外设"
+        return "Peripheral"
     if major == 0x06:
-        return "键盘鼠标"
+        return "Keyboard/mouse"
     if major == 0x07:
-        return "穿戴设备"
+        return "Wearable"
     if major == 0x08:
-        return "玩具"
+        return "Toy"
     return ""
 
 
 def _icon_label(icon):
     """从 BlueZ 的 Icon 属性推断友好类型名。"""
     table = {
-        "phone": "手机",
-        "computer": "电脑",
-        "audio-card": "音频设备",
-        "audio-headphones": "耳机",
-        "audio-headset": "耳麦",
-        "input-keyboard": "键盘",
-        "input-mouse": "鼠标",
-        "input-gaming": "手柄",
-        "multimedia-player": "播放器",
-        "video-display": "显示器",
-        "printer": "打印机",
-        "camera-photo": "相机",
-        "scanner": "扫描仪",
-        "modem": "调制解调器",
-        "network-wireless": "网络设备",
+        "phone": "Phone",
+        "computer": "Computer",
+        "audio-card": "Audio device",
+        "audio-headphones": "Headphones",
+        "audio-headset": "Headset",
+        "input-keyboard": "Keyboard",
+        "input-mouse": "Mouse",
+        "input-gaming": "Gamepad",
+        "multimedia-player": "Player",
+        "video-display": "Display",
+        "printer": "Printer",
+        "camera-photo": "Camera",
+        "scanner": "Scanner",
+        "modem": "Modem",
+        "network-wireless": "Network device",
     }
     return table.get((icon or "").strip().lower(), "")
 

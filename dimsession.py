@@ -81,7 +81,7 @@ class DimSession:
     def screen_status(self):
         """给 `get_screen` RPC 用的完整状态。"""
         if self._dimmer is None:
-            return {"available": False, "dimmed": False, "error": "screen 模块未加载"}
+            return {"available": False, "dimmed": False, "error": "the screen module is not loaded"}
         st = self._dimmer.status()
         st["elapsed"] = round(self._dimmer.elapsed(), 1)
         st["max_seconds"] = (self._screen.MAX_DIM_SECONDS if self._screen else 0)
@@ -127,10 +127,10 @@ class DimSession:
         返回 dimmer 的结果 dict，额外带一个 `inhibit` 字段。
         """
         if self._dimmer is None:
-            return {"ok": False, "reason": "screen 模块未加载"}
+            return {"ok": False, "reason": "the screen module is not loaded"}
 
         # 1. 先抑制自动休眠（失败不阻断息屏，只在结果里如实报告）
-        inh = {"ok": False, "what": "", "error": "inhibit 模块未加载"}
+        inh = {"ok": False, "what": "", "error": "the inhibit module is not loaded"}
         if self._inhibitor is not None:
             try:
                 inh = await self._inhibitor.hold()
@@ -196,7 +196,7 @@ class DimSession:
                     if self._dimmer.timed_out():
                         self._log("Screen-off exceeded %d s; restoring automatically (safety net)"
                                   % self._screen.MAX_DIM_SECONDS)
-                        await self.exit("超时兜底")
+                        await self.exit("timeout safety net")
                         break
                     # 2. 链路看护：每 15 秒（3 个 tick）查一次，
                     #    比每 5 秒都查省得多（每次要 fork bluetoothctl）
@@ -250,4 +250,4 @@ class DimSession:
     # -- 生命周期 -------------------------------------------------------
     async def shutdown(self):
         """插件卸载时调用：恢复背光 + 放锁 + 停定时器。"""
-        await self.exit("插件卸载")
+        await self.exit("Plugin unloading")

@@ -220,7 +220,7 @@ async def write_brightness(value, dev=None):
         if not os.path.exists(PRIV_WRITE):
             raise BtError(
                 "No permission to write the backlight, and the steamos-priv-write helper was not found.\n"
-                "可以手动执行一次：\n  sudo chmod a+w %s" % path
+                "You can run this once manually:\n  sudo chmod a+w %s" % path
             )
         rc, out = await run_cmd([PRIV_WRITE, path, str(want)], timeout=12.0)
         if rc != 0:
@@ -391,7 +391,7 @@ class Dimmer:
         self._bl_power_cut = power_cut
         self._since = asyncio.get_event_loop().time()
         self._log("Screen off: original brightness %s/%s, bl_power=%s(%s), measured brightness %s (backlight fully off=%s)"
-                  % (self._saved, mx, "已切断" if power_cut else "未切断",
+                  % (self._saved, mx, "cut off" if power_cut else "not cut off",
                      method, actual, off))
         return {
             "ok": True,

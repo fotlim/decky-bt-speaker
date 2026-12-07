@@ -492,14 +492,14 @@ class Plugin:
     @_safe
     async def undim_screen(self):
         """恢复显示并释放休眠抑制锁。"""
-        return await self.dim.exit("用户唤醒")
+        return await self.dim.exit("user wake")
 
     @_safe
     async def get_inhibit(self):
         """休眠抑制状态 + 系统里当前所有 inhibitor 锁（排查用）。"""
         st = await self.dim.inhibit_status()
         if st is None:
-            return {_ERR: "inhibit 模块未加载"}
+            return {_ERR: "the inhibit module is not loaded"}
         return st
 
     @_safe
@@ -511,7 +511,7 @@ class Plugin:
         """
         d = self.dim.diagnose()
         if d is None:
-            return {_ERR: "screen 模块未加载"}
+            return {_ERR: "the screen module is not loaded"}
         return d
 
     # ------------------------------------------------------------------
@@ -568,7 +568,7 @@ class Plugin:
         if snap.get("powered", True) and not info.get("powered"):
             try:
                 await self.bz.power_on()
-                actions.append("上电")
+                actions.append("power on")
             except Exception as e:  # noqa: BLE001
                 self._log("Resume restore: failed to power on %s" % e)
 
@@ -576,7 +576,7 @@ class Plugin:
         if not self.bz.agent_alive():
             try:
                 await self.bz.start_agent()
-                actions.append("重启配对 agent")
+                actions.append("restart the pairing agent")
             except Exception as e:  # noqa: BLE001
                 self._log("Resume restore: failed to restart the agent %s" % e)
 
@@ -586,7 +586,7 @@ class Plugin:
                 info2 = await self.bz.show(force=True)
                 if info2.get("powered") and not info2.get("discoverable"):
                     await self.bz.set_discoverable(True)
-                    actions.append("恢复可发现")
+                    actions.append("restore discoverability")
             except Exception as e:  # noqa: BLE001
                 self._log("Resume restore: failed to enable discoverability %s" % e)
 
@@ -601,11 +601,11 @@ class Plugin:
                 if d.get("connected"):
                     continue
                 await self.bz.device_action(mac, "connect")
-                actions.append("重连 %s" % (d.get("name") or mac))
+                actions.append("reconnect %s" % (d.get("name") or mac))
             except Exception as e:  # noqa: BLE001
                 self._log("Resume restore: failed to reconnect %s %s" % (mac, e))
 
-        self._log("Resume restore finished: %s" % ("、".join(actions) if actions else "无需操作"))
+        self._log("Resume restore finished: %s" % ("、".join(actions) if actions else "no action needed"))
         self._pre_sleep = None
 
     async def _keep_alive_loop(self):
@@ -1089,7 +1089,7 @@ class Plugin:
         else:
             rc, out = await bt.run_cmd(["bluetoothctl", "power", "off"], 10.0)
             if rc != 0:
-                raise bt.BtError("关闭蓝牙失败：%s" % (out or "").strip())
+                raise bt.BtError("Failed to power off Bluetooth: %s" % (out or "").strip())
         return {"ok": True, "powered": on}
 
     @_safe
@@ -1102,8 +1102,8 @@ class Plugin:
         rf = await self.bz.rfkill_status()
         if rf.get("hard"):
             raise bt.BtError(
-                "蓝牙被硬阻挡（Hard blocked），软件无法解除。\n"
-                "请检查是否有物理开关，或重启一次 Deck。"
+                "Bluetooth is hard blocked; software cannot clear it.\n"
+                "Check for a physical switch, or reboot the Deck."
             )
         await self.bz.unblock_rfkill()
         # 解完立刻尝试上电
@@ -1128,7 +1128,7 @@ class Plugin:
     async def pair_device(self, mac):
         """主动向指定设备发起配对（用于手机侧发起失败时的反向配对）。"""
         if not bt.is_mac(mac):
-            raise bt.BtError("设备地址不合法：%s" % mac)
+            raise bt.BtError("Invalid device address: %s" % mac)
         if not self.bz.agent_registered():
             try:
                 await self.bz.start_agent()
@@ -1177,7 +1177,7 @@ class Plugin:
     async def pair_device_full(self, mac):
         """一键配对：配对 + 信任 + 连接。"""
         if not bt.is_mac(mac):
-            raise bt.BtError("设备地址不合法：%s" % mac)
+            raise bt.BtError("Invalid device address: %s" % mac)
         await self.bz.pair_and_trust(mac)
         return {"ok": True, "agent": self.bz.agent_registered()}
 
@@ -1261,7 +1261,7 @@ class Plugin:
         见 a2dp.py 开头对四步流程的说明。
         """
         if a2dp is None:
-            return {_ERR: "a2dp 模块未加载"}
+            return {_ERR: "the a2dp module is not loaded"}
         try:
             secs = max(1.0, min(30.0, float(seconds)))
         except (TypeError, ValueError):
@@ -1279,23 +1279,23 @@ class Plugin:
         这是社区脚本里最有效的补救手段。
         """
         if a2dp is None:
-            return {_ERR: "a2dp 模块未加载"}
+            return {_ERR: "the a2dp module is not loaded"}
         cards = await a2dp.read_cards(bt.normalize_mac(mac) if mac else None)
         card = a2dp.find_sink_card(cards, bt.normalize_mac(mac) if mac else None)
         if card is None:
             return {"ok": False, "reason": "no-card",
-                    "detail": "没有找到蓝牙音频卡（设备可能还没连上）"}
+                    "detail": "No Bluetooth audio card found (the device may not be connected yet)"}
         if a2dp.sink_ready(card):
             return {"ok": True, "profile": card.get("active", ""),
                     "reason": "already-ready"}
         target = a2dp.best_sink_profile(card)
         if not target:
             return {"ok": False, "reason": "no-sink-profile",
-                    "detail": "这张卡没有 a2dp-sink profile",
+                    "detail": "This card has no a2dp-sink profile",
                     "available": card.get("available", [])}
         ok, out = await a2dp.set_profile(card.get("name", ""), target)
         self._log("Forced A2DP switch: %s -> %s (%s)"
-                  % (card.get("active") or "无", target, "成功" if ok else "失败"))
+                  % (card.get("active") or "none", target, "ok" if ok else "failed"))
         return {
             "ok": ok,
             "profile": target,
@@ -1355,7 +1355,7 @@ class Plugin:
         # 1. 总音量（默认 sink）—— 直接设绝对值，不读当前值
         try:
             await self.wp.set_volume(g)
-            applied.append("总音量 -> %d%%" % round(g * 100))
+            applied.append("Master volume -> %d%%" % round(g * 100))
         except Exception as e:  # noqa: BLE001
             self._log("Gain: failed to set the master volume %s" % e)
 
@@ -1373,7 +1373,7 @@ class Plugin:
         if src_id is not None:
             try:
                 await self.wp.set_volume_of(src_id, g)
-                applied.append("外部音源 -> %d%%" % round(g * 100))
+                applied.append("External source -> %d%%" % round(g * 100))
             except Exception as e:  # noqa: BLE001
                 self._log("Gain: failed to set the external source volume %s" % e)
 
@@ -1396,20 +1396,20 @@ class Plugin:
             extra = min(bt.MAX_GAIN, g * 1.2)
             try:
                 await self.wp.set_volume_of(src_id, extra)
-                applied.append("电脑推流额外增益 -> %d%%" % round(extra * 100))
+                applied.append("Extra gain for computer stream -> %d%%" % round(extra * 100))
             except Exception as e:  # noqa: BLE001
                 self._log("Gain: extra gain for computers failed %s" % e)
 
         warn = g > 1.0
-        self._log("One-tap gain %s (peer %s): %s" % (g, peer, "、".join(applied) or "无操作"))
+        self._log("One-tap gain %s (peer %s): %s" % (g, peer, "、".join(applied) or "no action"))
         return {
             "ok": True,
             "gain": g,
             "peer": peer,
             "applied": applied,
             "clipping_warning": warn,
-            "hint": ("超过 100% 会削波，可能出现爆音。"
-                     "如果听到破音请调回 100% 以内。") if warn else "",
+            "hint": ("Above 100% the signal will clip and may distort."
+                     "If you hear crackling, bring it back under 100%.") if warn else "",
         }
 
     def _peer_kind(self, node_name):
@@ -1455,25 +1455,25 @@ class Plugin:
         - 音量拉到 100%（避免用户以为「卡顿=没声音」）
         """
         if output is None:
-            raise bt.BtError("output 模块未加载")
+            raise bt.BtError("the output module is not loaded")
         applied = []
 
         # 1. 抗卡顿延迟档位
         self.outcfg.apply_latency("stable")
         self.settings["latency_profile"] = "stable"
         self._save_settings()
-        applied.append("延迟档位 -> 抗卡顿（缓冲加大）")
+        applied.append("Latency profile -> anti-stutter (larger buffer)")
 
         # 2. 音量拉满
         try:
             await self.wp.set_volume(1.0)
-            applied.append("总音量 -> 100%")
+            applied.append("Master volume -> 100%")
         except Exception as e:  # noqa: BLE001
             self._log("Anti-stutter: failed to set the volume %s" % e)
 
         # 3. 生效
         await self.wpcfg.restart()
-        applied.append("WirePlumber 已重启")
+        applied.append("WirePlumber restarted")
 
         self._log("One-tap anti-stutter: %s" % "、".join(applied))
         return {"ok": True, "applied": applied}
@@ -1490,9 +1490,9 @@ class Plugin:
         - resample.quality 提到 10 能改善 44.1→48 的重采样劣化
         """
         if quality is None:
-            raise bt.BtError("quality 模块未加载")
+            raise bt.BtError("the quality module is not loaded")
         if preset not in quality.CODEC_PRESETS:
-            raise bt.BtError("未知音质预设：%s" % preset)
+            raise bt.BtError("Unknown audio quality preset: %s" % preset)
 
         self.qcfg.apply(preset)
         self.settings["codec_preset"] = preset
@@ -1512,7 +1512,7 @@ class Plugin:
     async def remove_quality(self):
         """移除音质优化配置，恢复系统默认。"""
         if quality is None:
-            raise bt.BtError("quality 模块未加载")
+            raise bt.BtError("the quality module is not loaded")
         self.qcfg.remove()
         self.settings["codec_preset"] = ""
         self._save_settings()
@@ -1523,7 +1523,7 @@ class Plugin:
     async def get_codec_info(self):
         """读取当前实际生效的编码器与可用列表。"""
         if quality is None:
-            raise bt.BtError("quality 模块未加载")
+            raise bt.BtError("the quality module is not loaded")
         info = await quality.read_card_info()
         summary = quality.parse_active_profile(info.get("raw", ""))
         return {
@@ -1605,9 +1605,9 @@ class Plugin:
         priority.session，用户之后在系统里怎么切都会被它抢回去。
         """
         if focus is None:
-            raise bt.BtError("focus 模块未加载")
+            raise bt.BtError("the focus module is not loaded")
         if mode not in focus.MODES:
-            raise bt.BtError("未知焦点模式：%s" % mode)
+            raise bt.BtError("Unknown audio focus mode: %s" % mode)
         self.settings["focus_mode"] = mode
         self._save_settings()
         applied = []
@@ -1615,16 +1615,16 @@ class Plugin:
             # 关掉自动切通话模式，避免一开麦就变单声道
             try:
                 await self.foc.set_autoswitch(False)
-                applied.append("关闭自动切通话模式")
+                applied.append("disabled automatic switch to call mode")
             except Exception as e:  # noqa: BLE001
                 self._log("Failed to set autoswitch: %s" % e)
         elif mode == "coexist":
             try:
                 await self.foc.set_autoswitch(False)
-                applied.append("关闭自动切通话模式")
+                applied.append("disabled automatic switch to call mode")
             except Exception:
                 pass
-        self._log("Audio focus mode switched to %s (%s)" % (mode, "、".join(applied) or "无附加操作"))
+        self._log("Audio focus mode switched to %s (%s)" % (mode, "、".join(applied) or "no extra action"))
         return {"ok": True, "mode": mode, "applied": applied}
     # ------------------------------------------------------------------
     # RPC：静音守卫 / 音量归一化
@@ -1633,7 +1633,7 @@ class Plugin:
     async def set_silence_timeout(self, seconds):
         """设置静音多少秒后自动断开（0 = 关闭）。"""
         if silence is None:
-            raise bt.BtError("silence 模块未加载")
+            raise bt.BtError("the silence module is not loaded")
         sec = max(0, min(3600, int(seconds or 0)))
         self.settings["silence_disconnect"] = sec
         self._save_settings()
@@ -1648,14 +1648,14 @@ class Plugin:
     async def set_volume_baseline(self, value):
         """把当前外部源音量设为归一化基线（用于检测后续跳变）。"""
         if self.norm is None:
-            raise bt.BtError("silence 模块未加载")
+            raise bt.BtError("the silence module is not loaded")
         self.norm.set_baseline(value)
         return {"ok": True, "baseline": value}
 
     @_safe
     async def reset_volume_baseline(self):
         if self.norm is None:
-            raise bt.BtError("silence 模块未加载")
+            raise bt.BtError("the silence module is not loaded")
         self.norm.reset()
         return {"ok": True}
 
@@ -1670,9 +1670,9 @@ class Plugin:
         避免所有音频多绕一级虚拟设备（真机反馈声音偏小的问题）。
         """
         if eq is None:
-            raise bt.BtError("eq 模块未加载")
+            raise bt.BtError("the eq module is not loaded")
         if preset not in eq.PRESETS:
-            raise bt.BtError("未知 EQ 预设：%s" % preset)
+            raise bt.BtError("Unknown EQ preset: %s" % preset)
         self.eqcfg.apply(preset)
         self.settings["eq_preset"] = preset
         self._save_settings()
@@ -1687,7 +1687,7 @@ class Plugin:
     @_safe
     async def remove_eq(self):
         if eq is None:
-            raise bt.BtError("eq 模块未加载")
+            raise bt.BtError("the eq module is not loaded")
         self.eqcfg.remove()
         self.settings["eq_preset"] = "flat"
         self._save_settings()
@@ -1698,16 +1698,16 @@ class Plugin:
     async def import_autoeq(self, text):
         """导入 AutoEQ / Squiglink 的 ParametricEQ 文本。"""
         if eq is None:
-            raise bt.BtError("eq 模块未加载")
+            raise bt.BtError("the eq module is not loaded")
         parsed = eq.autoeq_to_filters(text)
         if not parsed["filters"]:
             raise bt.BtError(
-                "没有解析到任何滤波器。请确认是 AutoEQ 的 ParametricEQ.txt 格式"
-                "（形如 `Filter 1: ON PK Fc 21 Hz Gain 6.7 dB Q 1.100`）"
+                "No filters could be parsed. Make sure this is an AutoEQ ParametricEQ.txt file"
+                " (lines like `Filter 1: ON PK Fc 21 Hz Gain 6.7 dB Q 1.100`)."
             )
         if len(parsed["filters"]) > 20:
-            raise bt.BtError("滤波器太多（%d 段），最多支持 20 段" % len(parsed["filters"]))
-        self.eqcfg.apply_custom(parsed["filters"], label="AutoEQ 自定义")
+            raise bt.BtError("Too many filters (%d bands); 20 bands maximum" % len(parsed["filters"]))
+        self.eqcfg.apply_custom(parsed["filters"], label="AutoEQ custom")
         self.settings["eq_preset"] = "custom"
         self._save_settings()
         await self._restart_pipewire()
@@ -1757,10 +1757,10 @@ class Plugin:
 
         uid = env.get("XDG_RUNTIME_DIR", "/run/user/1000").split("/")[-1]
         raise bt.BtError(
-            "重启 PipeWire 失败（通常是 Decky 后端缺少会话环境变量）。\n"
-            "请手动执行一次：\n"
+            "Failed to restart PipeWire (usually because the Decky backend is missing session environment variables).\n"
+            "Run this once manually:\n"
             "  XDG_RUNTIME_DIR=/run/user/%s systemctl --user restart pipewire\n"
-            "或者直接重启 Deck。" % uid
+            "Or just reboot the Deck." % uid
         )
 
     # ------------------------------------------------------------------
@@ -1770,9 +1770,9 @@ class Plugin:
     async def set_latency_profile(self, profile):
         """切换延迟档位（写 WirePlumber 配置并重启它）。"""
         if output is None:
-            raise bt.BtError("output 模块未加载")
+            raise bt.BtError("the output module is not loaded")
         if profile not in output.LATENCY_PROFILES:
-            raise bt.BtError("未知延迟档位：%s" % profile)
+            raise bt.BtError("Unknown latency profile: %s" % profile)
         self.outcfg.apply_latency(profile)
         self.settings["latency_profile"] = profile
         self._save_settings()
@@ -1792,7 +1792,7 @@ class Plugin:
         反方向（多个蓝牙源同时连 Deck 当音箱）受 AVDTP 协议限制，做不到。
         """
         if output is None:
-            raise bt.BtError("output 模块未加载")
+            raise bt.BtError("the output module is not loaded")
         enabled = bool(enabled)
         self.outcfg.apply(enabled)
         self.settings["multi_output"] = enabled
@@ -1803,7 +1803,7 @@ class Plugin:
     @_safe
     async def list_outputs(self):
         if output is None:
-            raise bt.BtError("output 模块未加载")
+            raise bt.BtError("the output module is not loaded")
         return {"sinks": await output.list_sinks(self.wp)}
 
     @_safe
@@ -1822,12 +1822,12 @@ class Plugin:
         把污染后的值原样回吐给前端，界面直接显示错乱。
         """
         if key not in DEFAULT_SETTINGS:
-            raise bt.BtError("未知设置项：%s" % key)
+            raise bt.BtError("Unknown setting: %s" % key)
 
         default = DEFAULT_SETTINGS[key]
         if not _setting_ok(key, value, default):
             raise bt.BtError(
-                "设置项 %s 的值不合法：%r（期望类型 %s）"
+                "Invalid value for setting %s: %r (expected %s)"
                 % (key, value, type(default).__name__))
 
         self.settings[key] = value
@@ -1900,12 +1900,12 @@ class Plugin:
             info = await self.bz.show(force=True)
             out["adapter_raw"] = info.get("raw", "")
         except Exception as e:  # noqa: BLE001
-            out["adapter_raw"] = "读取失败：%s" % e
+            out["adapter_raw"] = "Failed to read: %s" % e
 
         try:
             out["wp_status"] = await self.wp.status_text()
         except Exception as e:  # noqa: BLE001
-            out["wp_status"] = "读取失败：%s" % e
+            out["wp_status"] = "Failed to read: %s" % e
 
         out["versions"] = await bt.versions()
         out["agent"] = self.bz.agent_alive()
@@ -1977,13 +1977,13 @@ class Plugin:
         if isinstance(d, dict) and _ERR in d:
             return d
         lines = []
-        lines.append("=== 蓝牙音箱插件诊断报告 ===")
-        lines.append("时间：%s" % time.strftime("%Y-%m-%d %H:%M:%S"))
+        lines.append("=== Bluetooth Speaker plugin diagnostic report ===")
+        lines.append("Time: %s" % time.strftime("%Y-%m-%d %H:%M:%S"))
         v = d.get("versions") or {}
         lines.append("PipeWire %s / WirePlumber %s / BlueZ %s"
                      % (v.get("pipewire", "?"), v.get("wireplumber", "?"), v.get("bluez", "?")))
         lines.append("")
-        lines.append("--- 自检 ---")
+        lines.append("--- Self-checks ---")
         for c in d.get("checks") or []:
             # ⚠️ 字段名是 key（后端只返回 i18n key，见 _run_checks 的说明）。
             # 早期这里写成 c["name"]，report() 会直接抛 KeyError。
@@ -1992,32 +1992,32 @@ class Plugin:
                 ("（%s）" % c["detail"]) if c.get("detail") else "",
             ))
         lines.append("")
-        lines.append("--- 工具 ---")
+        lines.append("--- Tools ---")
         for k, val in (d.get("tools") or {}).items():
             lines.append("%s %s" % ("✅" if val else "❌", k))
         lines.append("")
-        lines.append("--- 模块 ---")
+        lines.append("--- Modules ---")
         for k, val in (d.get("modules") or {}).items():
             lines.append("%s %s" % ("✅" if val else "❌", k))
         lines.append("")
-        lines.append("--- 设置 ---")
+        lines.append("--- Settings ---")
         for k, val in (d.get("settings") or {}).items():
             lines.append("%s = %s" % (k, val))
         lines.append("")
         lines.append("--- bluetoothctl show ---")
-        lines.append(d.get("adapter_raw") or "（空）")
+        lines.append(d.get("adapter_raw") or "(empty)")
         lines.append("")
         lines.append("--- wpctl status ---")
-        lines.append(d.get("wp_status") or "（空）")
+        lines.append(d.get("wp_status") or "(empty)")
         sl = d.get("sleep") or {}
         if sl:
             lines.append("")
-            lines.append("--- 休眠抑制 ---")
+            lines.append("--- Sleep inhibition ---")
             inh = sl.get("inhibit") or {}
-            lines.append("持锁中：%s（--what=%s）"
-                         % ("是" if inh.get("held") else "否", inh.get("what") or "-"))
+            lines.append("Holding a lock: %s (--what=%s)"
+                         % ("yes" if inh.get("held") else "no", inh.get("what") or "-"))
             if inh.get("last_error"):
-                lines.append("最近失败：%s" % inh["last_error"])
+                lines.append("Last failure: %s" % inh["last_error"])
             for k, v in (sl.get("logind") or {}).items():
                 lines.append("%s = %s" % (k, v))
         return {"text": "\n".join(lines)}
@@ -2031,5 +2031,5 @@ class Plugin:
                     lines = f.readlines()
                 text = "".join(lines[-max(1, int(tail)):])
         except Exception as e:  # noqa: BLE001
-            text = "读取日志失败：%s" % e
+            text = "Failed to read the log: %s" % e
         return {"path": self.log_file, "text": text}
