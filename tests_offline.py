@@ -977,16 +977,28 @@ def test_screen():
     check("None 无事件", not screen.parse_input_events(None))
     check("无关输出不算输入", not screen.parse_input_events("device added: event4"))
 
-    # 兜底时限必须存在且合理
-    check("兜底时限 > 0", screen.MAX_DIM_SECONDS > 0, "实际 %s" % screen.MAX_DIM_SECONDS)
-    check("兜底时限 <= 10 分钟", screen.MAX_DIM_SECONDS <= 600,
-          "实际 %s（太长会让用户以为卡死）" % screen.MAX_DIM_SECONDS)
+    # 兜底策略（v3.4.1 重写）
+    # ----------------------
+    # 旧版只有一个写死的 MAX_DIM_SECONDS=300，不管有没有在放歌，5 分钟
+    # 就强制恢复屏幕 —— 真机反馈「点息屏后 5~10 分钟自己又亮了」就是它。
+    # 现在的判据是「多久没有音频」，MAX_DIM_SECONDS 只作绝对上限。
+    check("绝对上限 > 0", screen.MAX_DIM_SECONDS > 0, "实际 %s" % screen.MAX_DIM_SECONDS)
+    check("绝对上限足够长（>= 1 小时）", screen.MAX_DIM_SECONDS >= 3600,
+          "实际 %s（太短会在放歌时误点亮，就是那个 bug）" % screen.MAX_DIM_SECONDS)
+    check("无音频恢复时限 > 0", screen.IDLE_RESTORE_SECONDS > 0,
+          "实际 %s" % screen.IDLE_RESTORE_SECONDS)
+    check("无音频恢复时限 <= 10 分钟", screen.IDLE_RESTORE_SECONDS <= 600,
+          "实际 %s（太长会让用户以为卡死）" % screen.IDLE_RESTORE_SECONDS)
+    check("绝对上限远大于无音频时限",
+          screen.MAX_DIM_SECONDS > screen.IDLE_RESTORE_SECONDS * 2)
 
     # Dimmer 状态机：未息屏时 restore 应该是安全的空操作
     d = screen.Dimmer()
     check("初始未息屏", d.dimmed is False)
     check("未息屏 elapsed 为 0", d.elapsed() == 0)
     check("未息屏不算超时", d.timed_out() is False)
+    check("未息屏 idle_elapsed 为 0", d.idle_elapsed() == 0)
+    check("未息屏 timeout_reason 为空", d.timeout_reason() == "")
 
     # status() 不崩
     st = d.status()
@@ -1460,6 +1472,80 @@ Card #52
           [ln.strip() for ln in rc_src.splitlines() if "parse_cards(" in ln])
 
 
+def test_dim_timeout_uses_audio():
+    """回归：息屏超时判据必须是「多久没音频」，不是「息屏多久」。
+
+    真机 bug（v3.4.0 及以前，用户 2026-12-07 报告）：
+      点「息屏（继续播放）」后，屏幕 5~10 分钟自己亮回来。
+
+    根因：`MAX_DIM_SECONDS = 300` 被当成「无条件 5 分钟恢复」，
+    后端 `_guard()` 和前端 `dimTimer` 各触发一次。而「当音箱」的场景
+    恰恰是「一直有音频、用户不碰 Deck」—— 等于必然踩中。
+
+    这些测试把新语义钉死：**有音频在播就永远不超时**（除绝对上限）。
+    """
+    import asyncio
+    import screen
+
+    async def go():
+        d = screen.Dimmer()
+        # 伪造息屏状态（不走真实 Gamescope，只测判据）
+        d.dimmed = True
+        d._since = asyncio.get_event_loop().time() - 3600   # 已经息屏 1 小时
+        d._last_audio_at = d._since
+
+        # 1. 一直有音频：即使息屏 1 小时也不该超时
+        for _ in range(3):
+            d.note_audio(True)
+            await asyncio.sleep(0.01)
+        check("有音频时息屏 1 小时不超时", d.timed_out() is False,
+              "idle=%.1f elapsed=%.1f" % (d.idle_elapsed(), d.elapsed()))
+        check("有音频时 timeout_reason 为空", d.timeout_reason() == "",
+              d.timeout_reason())
+
+        # 2. 音频停止：从停止那一刻重新计时，超过 IDLE_RESTORE_SECONDS 才超时
+        d.note_audio(False)
+        d._last_audio_at = asyncio.get_event_loop().time() - (
+            screen.IDLE_RESTORE_SECONDS + 1)
+        check("音频停了超过时限则超时", d.timed_out() is True)
+        check("超时原因是没音频",
+              "no audio" in d.timeout_reason(), d.timeout_reason())
+
+        # 3. 音频刚停还没到时限：不超时
+        d._last_audio_at = asyncio.get_event_loop().time() - (
+            screen.IDLE_RESTORE_SECONDS - 30)
+        check("音频刚停不到时限不超时", d.timed_out() is False,
+              "idle=%.1f" % d.idle_elapsed())
+
+        # 4. 绝对上限仍然生效（防止遗忘后永久黑屏）
+        d.note_audio(True)
+        d._since = asyncio.get_event_loop().time() - (
+            screen.MAX_DIM_SECONDS + 1)
+        d._last_audio_at = asyncio.get_event_loop().time()
+        check("到达绝对上限仍会恢复", d.timed_out() is True)
+        check("超时原因是绝对上限",
+              "max duration" in d.timeout_reason(), d.timeout_reason())
+
+    asyncio.run(go())
+
+
+def test_dim_timeout_not_dimmed():
+    """未息屏时所有超时判据都必须安静返回，不能误报。"""
+    import asyncio
+    import screen
+
+    async def go():
+        d = screen.Dimmer()
+        d.note_audio(True)
+        d.note_audio(False)
+        check("未息屏 note_audio 不崩", True)
+        check("未息屏 timed_out 为 False", d.timed_out() is False)
+        check("未息屏 idle_elapsed 为 0", d.idle_elapsed() == 0.0)
+        check("未息屏 timeout_reason 为空", d.timeout_reason() == "")
+
+    asyncio.run(go())
+
+
 def test_dimsession():
     print("息屏会话（顺序约束不能破坏）")
     import dimsession
@@ -1636,7 +1722,8 @@ if __name__ == "__main__":
                test_screen, test_wp_kernel, test_classify_peer, test_normalize_mac, test_mac_like, test_parse_uuids, test_parse_rssi,
                test_settings_validation, test_power_parse, test_inhibit, test_a2dp,
                test_dimsession, test_metadata_paths, test_metadata_encoding,
-               test_inhibit_error_translation):
+               test_inhibit_error_translation,
+               test_dim_timeout_uses_audio, test_dim_timeout_not_dimmed):
         fn()
     print()
     if FAILED:

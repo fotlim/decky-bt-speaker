@@ -34,7 +34,7 @@ class DimSession:
     """息屏会话：持有背光、抑制锁、兜底定时器与链路看护。"""
 
     def __init__(self, dimmer, inhibitor, bz, settings, log=None,
-                 screen_mod=None, inhibit_mod=None):
+                 screen_mod=None, inhibit_mod=None, a2dp_mod=None):
         """
         参数
         ----
@@ -43,8 +43,9 @@ class DimSession:
         bz           : bt.BlueZ 实例（链路看护要用它查连接状态）
         settings     : 插件的 settings dict（读 last_device、写回来）
         log          : 日志函数
-        screen_mod   : screen 模块（取 MAX_DIM_SECONDS）
+        screen_mod   : screen 模块（取 MAX_DIM_SECONDS / IDLE_RESTORE_SECONDS）
         inhibit_mod  : inhibit 模块（取 list_inhibitors）
+        a2dp_mod     : a2dp 模块（判断音频是否还在流，v3.4.1 起用于超时判据）
         """
         self._dimmer = dimmer
         self._inhibitor = inhibitor
@@ -53,6 +54,7 @@ class DimSession:
         self._log = log or (lambda *_: None)
         self._screen = screen_mod
         self._inhibit = inhibit_mod
+        self._a2dp = a2dp_mod
         self._guard_task = None
         self._save = None  # 由上层注入的持久化回调
 
@@ -80,6 +82,11 @@ class DimSession:
             "panel_off": bool(getattr(self._dimmer, "_panel_off", False)),
             "inhibit_mechanism": (getattr(self._inhibitor, "mechanism", "")
                                   if self._inhibitor is not None else ""),
+            # v3.4.1：超时判据改成「多久没音频」，而不是「息屏多久」
+            "idle_restore_seconds": (self._screen.IDLE_RESTORE_SECONDS
+                                     if self._screen else 0),
+            "idle_elapsed": round(
+                getattr(self._dimmer, "idle_elapsed", lambda: 0.0)(), 1),
         }
 
     def screen_status(self):
@@ -89,6 +96,12 @@ class DimSession:
         st = self._dimmer.status()
         st["elapsed"] = round(self._dimmer.elapsed(), 1)
         st["max_seconds"] = (self._screen.MAX_DIM_SECONDS if self._screen else 0)
+        # v3.4.1：前端不再用 max_seconds 做定时器（那会在有音频时误点亮），
+        # 只把它当「绝对上限」展示。真正的判据在后端。
+        st["idle_restore_seconds"] = (self._screen.IDLE_RESTORE_SECONDS
+                                      if self._screen else 0)
+        st["idle_elapsed"] = round(
+            getattr(self._dimmer, "idle_elapsed", lambda: 0.0)(), 1)
         return st
 
     def diagnose(self):
@@ -183,11 +196,16 @@ class DimSession:
             self._guard_task = None
 
     def _start_guard(self):
-        """启动兜底定时器：到点自动恢复 + 看护蓝牙链路。
+        """启动兜底定时器：到点自动恢复 + 看护蓝牙链路 + 观测音频。
 
-        两件事解决两个不同问题：
-        1. **超时恢复背光** —— 万一所有唤醒路径失效，用户不会被永久黑屏
-        2. **看护蓝牙链路** —— 抑制锁可能因权限拿不到，那时至少还有自动重连兜着
+        三件事解决三个不同问题：
+        1. **观测音频**（v3.4.1）—— 每轮记录「现在还在放歌吗」。
+           这是「该不该自动恢复」的判据：还在放就一直息屏，
+           停了 5 分钟才恢复。旧版只看「息屏了多久」，5 分钟无条件点亮，
+           正是真机反馈「点息屏后 5~10 分钟自己又亮了」的原因。
+        2. **超时恢复** —— 没有音频太久 / 到达绝对上限时恢复，
+           保证用户不会被困在黑屏。
+        3. **看护蓝牙链路** —— 抑制失败时至少还有自动重连兜着。
         """
         self._stop_guard()
         if self._screen is None or self._dimmer is None:
@@ -200,13 +218,24 @@ class DimSession:
                 while self._dimmer is not None and self._dimmer.dimmed:
                     await asyncio.sleep(5)
                     tick += 1
-                    # 1. 超时兜底
-                    if self._dimmer.timed_out():
-                        self._log("Screen-off exceeded %d s; restoring automatically (safety net)"
-                                  % self._screen.MAX_DIM_SECONDS)
-                        await self.exit("timeout safety net")
+
+                    # 1. 观测音频状态（决定超时判据）
+                    playing = await self._audio_playing()
+                    if self._dimmer is None:
                         break
-                    # 2. 链路看护：每 15 秒（3 个 tick）查一次，
+                    note = getattr(self._dimmer, "note_audio", None)
+                    if note is not None:
+                        note(playing)
+
+                    # 2. 超时兜底：没有音频太久，或到达绝对上限
+                    if self._dimmer.timed_out():
+                        reason = self._dimmer.timeout_reason()
+                        self._log("Screen-off ended (%s); restoring automatically"
+                                  % (reason or "safety net"))
+                        await self.exit("safety net: %s" % (reason or "timeout"))
+                        break
+
+                    # 3. 链路看护：每 15 秒（3 个 tick）查一次，
                     #    比每 5 秒都查省得多（每次要 fork bluetoothctl）
                     if wanted and tick % 3 == 0:
                         await self._keep_link_alive(wanted)
@@ -216,6 +245,24 @@ class DimSession:
                 self._log("Screen-off safety timer error: %s" % e)
 
         self._guard_task = asyncio.create_task(_guard())
+
+    async def _audio_playing(self):
+        """当前有没有音频在流（判断该不该继续保持息屏）。
+
+        用 `a2dp.has_input_node()` 这个**已有**的强判据（`bluez_input.<MAC>`
+        节点真的存在），而不是新写一套检测：
+          - 它已经处理好「暂停后 PipeWire 会回收空闲节点」这个已知行为
+          - 它走 `silence` 的共享缓存，不会每次多 fork 一个 pw-dump
+
+        探测失败时**返回 True**（保守）：宁可继续息屏，也不要因为一次
+        探测异常就把屏幕点亮 —— 那正是这个 bug 的表现。
+        """
+        if self._a2dp is None:
+            return True
+        try:
+            return bool(await self._a2dp.has_input_node())
+        except Exception:  # noqa: BLE001
+            return True
 
     async def _snapshot_connected(self):
         """记住息屏时连着的设备，用于断了之后重连。"""

@@ -44,16 +44,17 @@ export function Speaker() {
   // 注意：QAM 里**不需要**读 `dimmed` 状态 —— 遮罩是全局的，
   // 面板本身不因息屏而改变（息屏时 QAM 已被 CloseSideMenus 收起）。
   // 早期这里留了一个只写不读的 useState，是死代码。
-  const dimTimer = useRef<any>(null);
+  //
+  // v3.4.1：原来的 `dimTimer` ref 已删除 —— 「该不该恢复」现在完全由后端
+  // 按「有没有音频」判断，前端不再起定时器（那正是自动亮屏 bug 的来源）。
   /**
    * 卸载时「是否已经处于息屏状态」。
    *
    * ⚠️ 为什么需要它（真机隐患，必须修）
    * ---------------------------------
-   * 早期卸载清理只做了 `clearTimeout(dimTimer)`，**从不调 `undimScreen()`**。
+   * 早期卸载清理什么都不做，**从不调 `undimScreen()`**。
    * 而 `enterDim()` 第一步是 `Navigation.CloseSideMenus()` —— 它会让 QAM
-   * 面板立刻卸载。于是「点息屏」这个动作本身就把唯一的兜底（`max_seconds`
-   * 定时器）连同组件一起清掉了。一旦遮罩唤醒链路失效（手柄事件没接上、
+   * 面板立刻卸载。一旦遮罩唤醒链路失效（手柄事件没接上、
    * 合成层没挂上），屏幕就永久黑着，用户只能长按电源键硬重启。
    *
    * 正确语义：**只要背光是被我们关掉的，组件离开时就必须还回去。**
@@ -62,7 +63,6 @@ export function Speaker() {
   const dimmedRef = useRef(false);
   // 组件卸载时一定恢复背光，避免留下黑屏
   useEffect(() => () => {
-    if (dimTimer.current) { clearTimeout(dimTimer.current); dimTimer.current = null; }
     if (dimmedRef.current) {
       dimmedRef.current = false;
       setDimState(false);
@@ -92,9 +92,18 @@ export function Speaker() {
       // 通知全局遮罩显示，再更新本地按钮状态
       dimmedRef.current = true;
       setDimState(true);
-      const secs = (r.max_seconds || 300) * 1000;
-      if (dimTimer.current) clearTimeout(dimTimer.current);
-      dimTimer.current = setTimeout(() => { exitDim(); }, secs);
+      // ⚠️ v3.4.1：**不要**在这里起「到点自动恢复」的定时器。
+      //
+      // 旧版在这里 `setTimeout(exitDim, max_seconds * 1000)`，而
+      // `max_seconds` 当时是 300（5 分钟）。结果是：即使音乐一直在放，
+      // 5 分钟后前端也会主动把屏幕点亮 —— 真机反馈
+      // 「点息屏后 5~10 分钟自己又亮了」正是它（和后端 guard 各触发一次）。
+      //
+      // 现在「该不该恢复」完全由后端决定：后端每 5 秒观测一次音频，
+      // 还在放就一直息屏，停了 5 分钟才恢复。前端只负责响应状态。
+      //
+      // 前端**唯一**的兜底是组件卸载时恢复（见上面的 useEffect），
+      // 那条路径和「息屏时长」无关，不会误伤。
       // ⚠️ 休眠抑制没拿到 ≠ 息屏失败。
       //
       // 屏幕已经关了、音乐还在放，只是「防自动挂起」没拿到（权限限制）。
@@ -111,17 +120,24 @@ export function Speaker() {
       toaster.toast({ title: t("qam.dimFailed"), body: errMsg(e) });
     }
   };
-  const exitDim = async () => {
-    if (dimTimer.current) { clearTimeout(dimTimer.current); dimTimer.current = null; }
-    dimmedRef.current = false;
-    setDimState(false);
-    try {
-      await api.undimScreen();
-    } catch (e) {
-      // 恢复背光失败是「屏幕可能黑着」的严重问题，不能静默吞掉
-      toaster.toast({ title: t("qam.dimFailed"), body: errMsg(e) });
+  // ⚠️ v3.4.1：后端可能**自己**结束息屏（音频停了 5 分钟 / 到达绝对上限）。
+  //
+  // 旧版只靠前端定时器恢复，后端那条路径（`dimsession._guard()`）恢复时
+  // 前端完全不知道 —— 遮罩还挂着，但面板已经被后端点亮了。
+  // 现在以**后端状态为准**：轮询到 `screen.dimmed` 变回 false 就撤掉遮罩。
+  //
+  // 注意：这里只同步遮罩，不再调 `undimScreen()`（后端已经恢复过了，
+  // 重复调用虽幂等但会多跑一次 Gamescope 往返）。
+  //
+  // 「用户主动唤醒」走的是另一条路：`DimOverlay` 捕获任意输入后调
+  // `setWakeHandler`（见 index.tsx），由那里调 `undimScreen()`。
+  useEffect(() => {
+    if (!dimmedRef.current) return;
+    if (state?.screen?.dimmed === false) {
+      dimmedRef.current = false;
+      setDimState(false);
     }
-  };
+  }, [state?.screen?.dimmed]);
   const ad = state?.adapter;
   const connected = state?.connected || [];
 

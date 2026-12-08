@@ -262,6 +262,26 @@ There is no polling: the connection blocks when idle.
 Manual suspend, the power button and lid behaviour are untouched — the
 inhibition only covers idle, never `handle-power-key` / `handle-lid-switch`.
 
+### How long the screen stays off
+
+The screen stays off **as long as audio keeps playing**. It is not on a timer:
+the guard samples whether audio is still streaming every 5 seconds, so a Deck
+acting as a speaker stays dark for as long as you keep playing.
+
+It comes back on its own in two cases:
+
+- no audio for 5 minutes (`IDLE_RESTORE_SECONDS`) — you probably stopped
+  listening, so the screen returns instead of leaving you with a black panel
+- 12 hours have passed in total (`MAX_DIM_SECONDS`) — an absolute cap so a
+  forgotten Deck cannot stay dark forever
+
+Any input (a button, the touchscreen, a gamepad) wakes it immediately; that is
+the primary wake path and is independent of both timers.
+
+Before v3.4.1 this was a flat 5-minute timer that fired even while audio was
+playing, which is why the screen used to light up again in the middle of
+playback.
+
 ### Disabling the plugin does not remove the speaker capability
 
 SteamOS 3.7+ already ships with `a2dp_sink` in WirePlumber's default
@@ -888,6 +908,7 @@ python pack.py          # 打包 zip
 | 3.3.1 | 修掉一个能卡死整个插件的死循环（八进制解码）；内置麦克风不再被误判为蓝牙源；多输出 sink 列表不再永远为空；多卡时 A2DP 选对卡；音质预设不再把「对端抢音量」带回来；重采样配置移到真正生效的 PipeWire 目录 |
 | 3.3.2 | 商店合规清理：dist/ 不再入库（商店 CI 自己构建）、LICENSE 换成 BSD 3-Clause 并保留模板版权、新增 	ests_store.py 合规自检 |
 | 3.4.0 | **真关屏 + 真防休眠（真机验证）**：改用 Gamescope `display_sleep` 让内屏 `DPMS Off`（背光真的灭），不再只是压亮度盖黑幕；改用 Steam `ScreenSaver.Inhibit` cookie 阻止空闲休眠（logind block 锁被 polkit 拒绝，就是那个 `access denied`）；cookie 靠纯标准库的长连接持有，静置 CPU 占用 0 |
+| 3.4.1 | **修息屏 5~10 分钟自动亮回**：判据从「息屏多久」改成「多久没音频」——有音频就一直息屏，停了 5 分钟才恢复；删掉前端写死的 5 分钟定时器（它和后端 guard 各触发一次）；新增 12 小时绝对上限 |
 
 ---
 

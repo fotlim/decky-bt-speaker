@@ -211,8 +211,12 @@ export interface ScreenInfo {
   dimmed: boolean;
   /** 已息屏秒数 */
   elapsed?: number;
-  /** 兜底自动恢复的时限（秒） */
+  /** 兜底自动恢复的绝对上限（秒）。v3.4.1 起是 12 小时，不再是 5 分钟 */
   max_seconds?: number;
+  /** v3.4.1：多久没有音频后自动恢复（秒），默认 300 */
+  idle_restore_seconds?: number;
+  /** v3.4.1：距离最后一次观测到音频过了多少秒 */
+  idle_elapsed?: number;
   current?: number;
   max?: number;
   /** 是否已拿到休眠抑制（拿不到的话息屏后蓝牙仍会断） */

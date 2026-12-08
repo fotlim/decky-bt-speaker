@@ -365,6 +365,8 @@ class Plugin:
             dimmer=dimmer, inhibitor=inhibitor, bz=self.bz,
             settings=self.settings, log=self._log,
             screen_mod=screen, inhibit_mod=inhibit,
+            # v3.4.1：guard 要靠它判断「还在放歌吗」，决定该不该自动恢复
+            a2dp_mod=a2dp,
         ) if dimsession is not None else None)
 
         if not bt.BlueZ.available():

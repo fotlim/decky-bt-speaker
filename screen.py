@@ -41,8 +41,33 @@ import re
 import gamescope
 from btutil import BtError, run_cmd, which
 
-# 息屏最长时间（秒）。超过一定自动恢复，防止用户被困在黑屏。
-MAX_DIM_SECONDS = 300
+# 息屏的兜底策略（v3.4.1 重写）
+# ------------------------------
+# 旧版只有一个写死的 `MAX_DIM_SECONDS = 300`：不管有没有在放歌，5 分钟就
+# 强制恢复屏幕。真机反馈「点息屏后 5~10 分钟自己又亮了」就是它干的 ——
+# 而且后端 `dimsession._guard()` 和前端 `Speaker.tsx` 的 `dimTimer`
+# **各自都会在 5 分钟触发一次**，等于双保险变成了双误伤。
+#
+# 「当音箱」这个场景的本质是：**用户不再碰 Deck，但音频一直在流**。
+# 所以正确的判据不是「息屏了多久」，而是「**多久没有音频了**」：
+#
+#   - 有音频在播  → 一直保持息屏，不受时间限制
+#   - 没音频超过 IDLE_RESTORE_SECONDS → 自动恢复（防止用户被困黑屏）
+#   - 无论如何不超过 MAX_DIM_SECONDS（绝对上限，防止极端情况）
+#
+# 真正的救命路径始终是「任何输入立即恢复」（见 DimOverlay），
+# 定时器只是它失效时的最后一道网。
+
+# 没有音频后多久自动恢复屏幕（秒）。这是「防被困黑屏」的实际判据。
+IDLE_RESTORE_SECONDS = 300
+
+# 绝对上限（秒）：即使音频一直在播，也最多息屏这么久。
+# 12 小时足够覆盖「放一整晚」的场景，同时避免遗忘后永久黑屏。
+MAX_DIM_SECONDS = 12 * 3600
+
+# 兼容旧代码 / 前端的字段名：以前 `max_seconds` 表示「5 分钟强制恢复」，
+# 现在它表示绝对上限。前端不再用它做定时器（见 Speaker.tsx）。
+LEGACY_DIM_SECONDS = IDLE_RESTORE_SECONDS
 
 # SteamOS 的 polkit 写入助手（无需 root 密码）
 PRIV_WRITE = "/usr/bin/steamos-polkit-helpers/steamos-priv-write"
@@ -318,6 +343,7 @@ class Dimmer:
         self._bl_power_cut = False   # 是否用了 bl_power 切断背光电源
         self._panel_off = False      # 是否真的关掉了内屏输出（Gamescope）
         self._panel_connector = ""   # 关掉的是哪块屏（诊断用）
+        self._last_audio_at = 0.0    # 最后一次观测到音频的时间（v3.4.1）
 
     def status(self):
         cur, mx = read_brightness()
@@ -379,6 +405,7 @@ class Dimmer:
             self._panel_connector = panel.get("connector", "")
             self._bl_power_cut = False
             self._since = asyncio.get_event_loop().time()
+            self._last_audio_at = self._since
             self._log("Screen off: internal panel sleep requested via Gamescope "
                       "(connector %s)" % (self._panel_connector or "unknown"))
             return {
@@ -433,6 +460,7 @@ class Dimmer:
         self._bl_power_cut = power_cut
         self._panel_off = False
         self._since = asyncio.get_event_loop().time()
+        self._last_audio_at = self._since
         self._log("Screen off (fallback): original brightness %s/%s, bl_power=%s(%s), "
                   "measured brightness %s (backlight fully off=%s)"
                   % (self._saved, mx, "cut off" if power_cut else "not cut off",
@@ -498,6 +526,7 @@ class Dimmer:
             self._bl_power_cut = False
             self._panel_off = False
             self._panel_connector = ""
+            self._last_audio_at = 0.0
         return result
 
     def elapsed(self):
@@ -509,9 +538,67 @@ class Dimmer:
         except RuntimeError:
             return 0.0
 
+    def note_audio(self, playing):
+        """记录一次「音频是否在播」的观测（由 guard 每轮调用）。
+
+        为什么需要它？
+        --------------
+        旧版只用「息屏了多久」判断该不该恢复，结果「当音箱」时 5 分钟就被
+        强制点亮。真正该看的是「**多久没有音频了**」：只要还在放歌，
+        用户就是想一直当音箱。
+
+        这里只更新时间戳，不判断要不要恢复 —— 判断放在 `idle_elapsed()` /
+        `timed_out()` 里，保持单一职责，也方便测试。
+        """
+        now = asyncio.get_event_loop().time() if self.dimmed else 0.0
+        if not self.dimmed:
+            return
+        if playing:
+            self._last_audio_at = now
+        elif self._last_audio_at == 0.0:
+            # 息屏开始时就没在播：从这一刻开始计时，而不是从 0 开始算
+            self._last_audio_at = self._since
+
+    def idle_elapsed(self):
+        """距离最后一次观测到音频，过了多少秒。
+
+        息屏开始时若没有音频，从息屏那一刻算起。
+        """
+        if not self.dimmed:
+            return 0.0
+        try:
+            now = asyncio.get_event_loop().time()
+        except RuntimeError:
+            return 0.0
+        base = self._last_audio_at or self._since
+        return max(0.0, now - base)
+
     def timed_out(self):
-        """是否超过兜底时限（该强制恢复了）。"""
-        return self.dimmed and self.elapsed() > MAX_DIM_SECONDS
+        """是否该自动恢复了。
+
+        两个条件**任一**满足：
+          1. 已经没有音频超过 `IDLE_RESTORE_SECONDS`（默认 5 分钟）
+             —— 用户大概不在听了，恢复屏幕防止被困黑屏
+          2. 息屏总时长超过 `MAX_DIM_SECONDS`（12 小时绝对上限）
+
+        ⚠️ 有音频在播时**不会**因为「息屏太久」而恢复 —— 这正是
+        v3.4.1 修的 bug（旧版 5 分钟无条件恢复，导致「当音箱」自动亮屏）。
+        """
+        if not self.dimmed:
+            return False
+        if self.elapsed() > MAX_DIM_SECONDS:
+            return True
+        return self.idle_elapsed() > IDLE_RESTORE_SECONDS
+
+    def timeout_reason(self):
+        """`timed_out()` 为真时，说明是哪一条触发的（写日志 / 排查用）。"""
+        if not self.dimmed:
+            return ""
+        if self.elapsed() > MAX_DIM_SECONDS:
+            return "max duration reached"
+        if self.idle_elapsed() > IDLE_RESTORE_SECONDS:
+            return "no audio for %d s" % IDLE_RESTORE_SECONDS
+        return ""
 
 
 def parse_input_events(text):
