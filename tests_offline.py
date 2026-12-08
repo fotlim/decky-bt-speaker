@@ -1523,6 +1523,135 @@ Card #52
           [ln.strip() for ln in rc_src.splitlines() if "parse_cards(" in ln])
 
 
+def test_panel_guard():
+    """回归：必须有不依赖插件进程的看护，否则插件一重启就永久黑屏。
+
+    真机事故（2026-12-08）：息屏后卡死，屏幕再也亮不回来，只能 SSH 救。
+
+    根因：Gamescope 的 `display_sleep` 关闭状态存在**合成器**里，不在插件
+    进程里。插件重启后内存 `dimmed` 清零，于是没有任何人知道面板还关着 ——
+    进程内的定时器救不了这种情况，因为进程已经没了。
+
+    修复有两条：
+      1. 启动时自愈（`_recover_orphaned_panel`）—— 读 DRM 状态，关着就唤醒
+      2. 进程外看护（systemd 用户定时器）—— 独立于插件进程存在
+
+    这个测试把两条都钉住。
+    """
+    import io
+    import os
+    import screen
+
+    # ---- 1. 必须能读 DRM 状态 ----
+    check("screen 有 read_dpms", hasattr(screen, "read_dpms"))
+    st = screen.read_dpms()
+    for key in ("off", "dpms", "enabled", "path"):
+        check("read_dpms 返回 %s" % key, key in st, str(sorted(st)))
+    check("read_dpms 的 off 是 bool", isinstance(st["off"], bool), str(type(st["off"])))
+
+    # 读不到时必须保守返回 off=False（不能乱唤醒）
+    saved = screen._DRM_CONNECTORS
+    try:
+        screen._DRM_CONNECTORS = ("card99-NOPE-1",)
+        saved_listdir = screen.os.listdir
+        screen.os.listdir = lambda p: []
+        try:
+            st2 = screen.read_dpms()
+            check("找不到连接器时 off 为 False", st2["off"] is False, str(st2))
+        finally:
+            screen.os.listdir = saved_listdir
+    finally:
+        screen._DRM_CONNECTORS = saved
+
+    # ---- 2. 必须能装/卸进程外看护 ----
+    check("screen 有 install_guard", hasattr(screen, "install_guard"))
+    check("screen 有 remove_guard", hasattr(screen, "remove_guard"))
+    check("screen 有 guard_installed", hasattr(screen, "guard_installed"))
+    check("看护单元名非空", bool(screen.GUARD_UNIT.strip()))
+    check("看护间隔是正数", screen.GUARD_INTERVAL_MIN > 0,
+          str(screen.GUARD_INTERVAL_MIN))
+
+    paths = screen.guard_paths()
+    for key in ("script", "service", "timer"):
+        check("guard_paths 有 %s" % key, bool(paths.get(key)), str(paths))
+    check("单元放在 systemd/user 下",
+          os.path.join("systemd", "user") in paths["service"], paths["service"])
+
+    # ---- 3. 看护脚本的关键逻辑必须在 ----
+    script = screen._guard_script()
+    check("看护脚本读 dpms", "dpms" in script)
+    check("看护脚本读 enabled", "enabled" in script)
+    # 最关键：判据是「插件还活着吗」，不是「有没有音频」。
+    #
+    # 真机两次验证后改的：`bluez_input` 在手机连着但不放歌时依然
+    # state=running，所以音频判据区分不了「在放歌」和「连着但静音」，
+    # 会导致该救的面板救不回来（正是 2026-12-08 事故）。
+    check("看护用心跳判据（不是音频判据）",
+          "heartbeat" in script and "bluez_input" not in script, "")
+    check("看护检查心跳是否过期", "STALE_SEC" in script, "")
+    # 唤醒必须**复用** gamescope.py，不能内联再写一份 Wayland 代码。
+    #
+    # 真机踩过（v3.4.3）：内联版本把消息长度算错（`8 << 16 | 3` 应为
+    # `16 << 16 | 3`，长度必须含 8 字节头），Gamescope 回
+    # `wl_display.error: gamescope_private`，唤醒静默失败 ——
+    # 而失败路径恰好是最需要它工作的场景。
+    check("看护复用 gamescope.py（不内联协议代码）",
+          "import gamescope" in script, "")
+    check("看护调用 wake_panel", "wake_panel()" in script, "")
+    check("看护不再内联 Wayland 消息构造",
+          "struct.pack" not in script and "wl_registry" not in script, "")
+
+    # ---- 3b. 心跳机制必须完整 ----
+    check("screen 有 heartbeat_path", hasattr(screen, "heartbeat_path"))
+    check("screen 有 touch_heartbeat", hasattr(screen, "touch_heartbeat"))
+    check("心跳文件在运行时目录",
+          "bt-speaker-guard" in screen.heartbeat_path(), screen.heartbeat_path())
+    # 心跳写失败不能抛错（否则会影响播放）
+    saved_rt = os.environ.get("XDG_RUNTIME_DIR")
+    try:
+        # 用一个「父路径是文件」的路径，保证 makedirs 一定失败 ——
+        # 比 /nonexistent 可靠：Windows 上 /nonexistent 是能被创建的。
+        import tempfile
+        blocker = os.path.join(tempfile.gettempdir(), "_bt_hb_blocker")
+        with open(blocker, "w") as f:
+            f.write("x")
+        os.environ["XDG_RUNTIME_DIR"] = os.path.join(blocker, "sub")
+        try:
+            ok = screen.touch_heartbeat()
+            check("心跳写失败不抛错", ok is False, str(ok))
+        finally:
+            try:
+                os.remove(blocker)
+            except OSError:
+                pass
+    finally:
+        if saved_rt is None:
+            os.environ.pop("XDG_RUNTIME_DIR", None)
+        else:
+            os.environ["XDG_RUNTIME_DIR"] = saved_rt
+
+    # ---- 4. systemd 单元模板必须正确 ----
+    svc = screen.GUARD_SERVICE
+    check("service 是 oneshot", "Type=oneshot" in svc)
+    check("service 有 ExecStart", "ExecStart=" in svc)
+    check("service 指向看护脚本", "{script}" in svc)
+
+    tmr = screen.GUARD_TIMER
+    check("timer 有 OnBootSec", "OnBootSec=" in tmr)
+    check("timer 有 OnUnitActiveSec", "OnUnitActiveSec=" in tmr)
+    check("timer 指向同名 service", "Unit={unit}.service" in tmr)
+    check("timer 有 WantedBy", "WantedBy=timers.target" in tmr)
+
+    # ---- 5. 主程序必须真的调用自愈与安装 ----
+    src = io.open("main.py", encoding="utf-8").read()
+    check("main.py 启动时调用 _recover_orphaned_panel",
+          "_recover_orphaned_panel()" in src, "")
+    check("启动自愈会读 read_dpms", "read_dpms()" in src, "")
+    check("启动自愈会唤醒面板", "wake_panel" in src, "")
+    check("启动时安装进程外看护", "install_guard" in src, "")
+    check("卸载时移除进程外看护", "remove_guard" in src, "")
+
+
 def test_dim_timeout_uses_audio():
     """回归：息屏超时判据必须是「多久没音频」，不是「息屏多久」。
 
@@ -1774,6 +1903,7 @@ if __name__ == "__main__":
                test_settings_validation, test_power_parse, test_inhibit, test_a2dp,
                test_dimsession, test_metadata_paths, test_metadata_encoding,
                test_inhibit_error_translation,
+               test_panel_guard,
                test_dim_timeout_uses_audio, test_dim_timeout_not_dimmed):
         fn()
     print()

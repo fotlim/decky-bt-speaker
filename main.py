@@ -405,6 +405,82 @@ class Plugin:
                 self._log("Failed to start the sleep watcher (main features are unaffected): %s" % e)
                 self.sleeper = None
 
+        # ⚠️ 启动自愈：把上次遗留的关屏状态清掉（v3.4.3）
+        #
+        # 真机事故（2026-12-08）：息屏后卡死，屏幕再也亮不回来，只能 SSH 救。
+        #
+        # 根因：Gamescope 的 `display_sleep` 关闭状态保存在**合成器**里，
+        # 不在插件进程里。插件一重启（Decky 重启、插件重载、崩溃），
+        # 内存里的 `dimmed` 变成 False，于是：
+        #   - 没有 guard 在跑（`_start_guard()` 只在 enter() 里调用）
+        #   - 没有任何人知道面板还关着
+        #   - 前端遮罩状态也随重启丢失，输入事件无人接管
+        # 结果就是永久黑屏。
+        #
+        # 现在每次启动都检查一次：面板若是关着的（且不是用户自己设的），
+        # 立刻唤醒。这比任何定时器都可靠 —— 它不依赖插件活着的时长。
+        await self._recover_orphaned_panel()
+
+    async def _recover_orphaned_panel(self):
+        """启动时清理上次遗留的关屏状态，装上进程外看护，并开始心跳。
+
+        只在**确实关着**时才动作，且失败只记日志不抛错 ——
+        自愈本身绝不能让插件启动失败。
+        """
+        if screen is None:
+            return
+        try:
+            dimmer = getattr(self.dim, "_dimmer", None) if self.dim else None
+            if dimmer is not None and getattr(dimmer, "dimmed", False):
+                # 已经在息屏态（同一次进程内）说明是正常的会话，不要动
+                return
+            st = screen.read_dpms()
+            if st.get("off"):
+                self._log("Found the internal panel still off from a previous run "
+                          "(dpms=%s); waking it up" % st.get("dpms", "?"))
+                r = await asyncio.get_event_loop().run_in_executor(
+                    None, screen.gamescope.wake_panel)
+                if r.get("ok"):
+                    self._log("Recovered the internal panel on startup")
+                else:
+                    self._log("Failed to recover the internal panel on startup: %s"
+                              % r.get("error", ""))
+        except Exception as e:  # noqa: BLE001
+            self._log("Panel recovery on startup failed: %s" % e)
+
+        # 进程外看护：插件崩溃 / 重启后仍能把卡住的面板救回来。
+        # 这是「永久黑屏」事故（2026-12-08）的结构性修复 ——
+        # 进程内的定时器在进程死掉后无能为力。
+        try:
+            r = await asyncio.get_event_loop().run_in_executor(
+                None, screen.install_guard)
+            if r.get("ok"):
+                self._log("Installed the out-of-process panel guard "
+                          "(checks every %d min)" % r.get("interval_minutes", 0))
+            else:
+                self._log("Could not install the out-of-process panel guard: %s"
+                          % r.get("error", ""))
+        except Exception as e:  # noqa: BLE001
+            self._log("Installing the out-of-process panel guard failed: %s" % e)
+
+        # 心跳：告诉看护「插件还活着，别插手」。
+        # 看护只在心跳超过 60 秒没更新时才认为插件已死并接手。
+        self._beat_task = asyncio.create_task(self._heartbeat_loop())
+
+    async def _heartbeat_loop(self):
+        """每 10 秒更新一次心跳文件。
+
+        为什么是 10 秒？看护的容忍度是 60 秒，留 6 倍余量 ——
+        即使有一次 GC 停顿或磁盘抖动也不会被误判成「插件已死」。
+        写入开销可忽略（一个空文件）。
+        """
+        while True:
+            try:
+                screen.touch_heartbeat()
+            except Exception:  # noqa: BLE001
+                pass
+            await asyncio.sleep(10)
+
     async def _unload(self):
         """卸载清理。
 
@@ -443,6 +519,25 @@ class Plugin:
                 await self.dim.shutdown()
             except Exception as e:  # noqa: BLE001
                 self._log("Failed to end the screen-off session during unload: %s" % e)
+        # 移除进程外看护（卸载后不该再留定时器）
+        if screen is not None:
+            try:
+                await asyncio.get_event_loop().run_in_executor(
+                    None, screen.remove_guard)
+            except Exception as e:  # noqa: BLE001
+                self._log("Failed to remove the panel guard: %s" % e)
+        # 停心跳（看护会据此判定插件已退出；先删文件让它立刻生效）
+        if getattr(self, "_beat_task", None) is not None:
+            try:
+                self._beat_task.cancel()
+            except Exception:
+                pass
+            self._beat_task = None
+        if screen is not None:
+            try:
+                os.remove(screen.heartbeat_path())
+            except OSError:
+                pass
         # 1. 停后台任务（不 await，避免拖慢）
         if self._keep_task is not None:
             try:
