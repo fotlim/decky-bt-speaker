@@ -1,9 +1,7 @@
 import { definePlugin, routerHook } from "@decky/api";
 import { FaBluetoothB } from "react-icons/fa";
 import { Speaker } from "./views/Speaker";
-import { BtSpeakerPage } from "./views/BtSpeakerPage";
 import { DimOverlay, setWakeHandler } from "./views/DimOverlay";
-import { ROUTE } from "./theme";
 import { stopPolling } from "./store";
 import { setDimmed } from "./dimState";
 import { injectGlobalStyle, removeGlobalStyle } from "./styles";
@@ -15,10 +13,6 @@ const OVERLAY_KEY = "bt-speaker-dim-overlay";
 export default definePlugin(() => {
   // 全局样式（呼吸动画 + 深色滚动条）。幂等，重复加载不会堆叠。
   injectGlobalStyle();
-
-  try { routerHook.removeRoute(ROUTE); } catch { /* ignore */ }
-  routerHook.addRoute(ROUTE, BtSpeakerPage);
-
   // 息屏遮罩挂成**全局组件**，而不是塞在 QAM 面板里。
   //
   // 为什么？QAM 面板的 DOM 被 Steam 的容器包着，容器还带 `transform`，
@@ -44,7 +38,6 @@ export default definePlugin(() => {
     icon: <FaBluetoothB />,
     content: <Speaker />,
     onDismount() {
-      try { routerHook.removeRoute(ROUTE); } catch { /* ignore */ }
       try { routerHook.removeGlobalComponent(OVERLAY_KEY); } catch { /* ignore */ }
       removeGlobalStyle();
       setWakeHandler(null);

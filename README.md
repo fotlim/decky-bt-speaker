@@ -5,7 +5,7 @@
 > **Turn your Steam Deck into a *usable* Bluetooth speaker and audio hub.**
 > Phones, tablets and PCs connect and play music straight out of the Deck's surprisingly good stereo speakers.
 
-[![Version](https://img.shields.io/badge/version-3.5.0-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.8.3-blue.svg)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![SteamOS](https://img.shields.io/badge/SteamOS-3.7%2B-1a9fff.svg)](https://store.steampowered.com/steamos)
 
@@ -32,20 +32,42 @@ This plugin fills that gap.
 
 ## Screenshots
 
-All captured on a real Steam Deck (1280x800, English UI). Privacy details
-(adapter MAC, paired device name, home path, Steam avatar) are pixelated.
+All captured on a real Steam Deck (1280×800). Privacy details (adapter MAC,
+paired device names, home path, Steam avatar) are pixelated.
 
-| QAM panel | Devices & pairing |
-|---|---|
-| ![QAM panel](docs/screenshots/02-qam-panel-top.jpg) | ![Devices](docs/screenshots/04-devices.jpg) |
+The panel is split into five tabs by intent, so nothing is more than one tap
+away. Every screenshot below is the QAM panel itself — there is no separate
+full-page UI to visit.
 
-| Codec & latency | Equalizer |
-|---|---|
-| ![Codec](docs/screenshots/06-codec.jpg) | ![EQ](docs/screenshots/01-equalizer-presets.jpg) |
+**Play** — track card, volume, gain
 
-| Settings | Behavior & system info |
+| English | 简体中文 |
 |---|---|
-| ![Settings](docs/screenshots/05-settings.jpg) | ![Behavior](docs/screenshots/09-behavior-sysinfo.jpg) |
+| ![Play EN](docs/screenshots/01-qam-play-en.jpg) | ![播放](docs/screenshots/01-qam-play-zh.jpg) |
+
+**Devices** — discoverability, rename, paired and connected devices
+
+| English | 简体中文 |
+|---|---|
+| ![Devices EN](docs/screenshots/02-qam-devices-en.jpg) | ![设备](docs/screenshots/02-qam-devices-zh.jpg) |
+
+**Audio** — codec preset, latency profile, equalizer
+
+| English | 简体中文 |
+|---|---|
+| ![Audio EN](docs/screenshots/03-qam-audio-en.jpg) | ![音质](docs/screenshots/03-qam-audio-zh.jpg) |
+
+**Power** — screen off, auto-disconnect after silence
+
+| English | 简体中文 |
+|---|---|
+| ![Power EN](docs/screenshots/04-qam-power-en.jpg) | ![电源](docs/screenshots/04-qam-power-zh.jpg) |
+
+**More** — behavior switches, then collapsible audio / advanced / diagnostics
+
+| English | 简体中文 |
+|---|---|
+| ![More EN](docs/screenshots/05-qam-more-en.jpg) | ![更多](docs/screenshots/05-qam-more-zh.jpg) |
 
 > Full list with descriptions: [docs/screenshots/README.md](docs/screenshots/README.md)
 
@@ -154,14 +176,22 @@ python pack.py          # package the zip
 4. Play music — it comes out of the Deck
 5. Want to change the tone? Full page → **Equalizer** → pick a preset
 
-Step 2 is the only one-time trip to the full page. After that, everything you
-change often is in the QAM panel: volume, the **codec preset**, the **latency
-profile**, **auto-disconnect after silence**, and **copy diagnostic report** —
-no need to leave the game for those.
+Step 2 is the only one-time trip to the full page. After that, the QAM panel is
+paginated into five tabs by intent, so nothing is more than one tap away:
+
+| Tab | What is there |
+|---|---|
+| **Play** | track card with progress, volume, gain |
+| **Connect** | discoverable switch, connected devices, A2DP negotiation |
+| **Audio** | codec preset, latency profile, equalizer preset |
+| **Power** | screen-off, auto-disconnect after silence |
+| **More** | auto-start / keep-alive / resume / multi-output, diagnostics, full-page entry |
+
+Status pills and the version line stay visible on every tab.
 
 The full page is the advanced console — scanning/pairing, AutoEQ import, the
-equalizer, the 12 self-checks and the log viewer. Those need the width, so they
-live there.
+equalizer curves, speaker tuning, stutter diagnostics, the 12 self-checks and
+the log viewer. Those need the width, so they live there.
 
 > 💡 For the first pairing, try Desktop Mode. On some phones (iOS especially) the pairing dialog can be hidden behind the Steam UI in Game Mode.
 
@@ -385,9 +415,15 @@ decky-bt-speaker/
 │   ├── i18n.ts          # English / 简体中文 dictionaries
 │   ├── types.ts         # TS types
 │   └── views/
-│       ├── Speaker.tsx        # QAM panel
+│       ├── Speaker.tsx        # QAM shell (status + tab bar + routing)
+│       ├── qam/               # One file per QAM tab
+│       │   ├── QamTabs.tsx    #   pagination bar (hand-written, see CHANGELOG)
+│       │   ├── QamConnect.tsx #   Connect tab
+│       │   ├── QamAudio.tsx   #   Audio tab
+│       │   ├── QamPower.tsx   #   Power tab
+│       │   └── QamMore.tsx    #   More tab
 │       ├── BtSpeakerPage.tsx  # Full page shell (layout + tabs)
-│       └── page/              # One file per tab
+│       └── page/              # One file per full-page tab
 │           ├── DevicesTab.tsx
 │           ├── SettingsTab.tsx
 │           ├── EqTab.tsx
@@ -418,7 +454,7 @@ python pack.py          # package the zip
 
 ## Version history
 
-See [CHANGELOG.md](CHANGELOG.md). Current **v3.5.0**.
+See [CHANGELOG.md](CHANGELOG.md). Current **v3.8.3**.
 
 | Version | Contents |
 |---|---|
@@ -482,6 +518,12 @@ See [CHANGELOG.md](CHANGELOG.md). Current **v3.5.0**.
 | 3.4.3 | **Fix the panel getting stuck off with no way back** — Gamescope keeps the sleep state in the compositor, so a plugin restart forgot it entirely. Three layers: startup self-heal from the DRM state, an out-of-process systemd user timer, and a heartbeat criterion (audio is not a usable signal — `bluez_input` stays `state=running` while a phone is connected but silent) |
 | 3.4.4 | **Fix the guard waking a live plugin's panel every 2 minutes** — the plugin and the guard were watching different heartbeat paths (`/tmp/...` vs `/run/user/1000/...`), because the Decky backend has no `XDG_RUNTIME_DIR`. Now one fixed absolute path, and `systemctl --user` calls export the session env they need |
 | 3.5.0 | **QAM first: the three settings people actually change no longer need a full-page detour** — codec preset, latency profile and auto-disconnect-after-silence moved into the QAM panel as native dropdowns and a debounced slider. The full page stays as the advanced console for scanning/pairing, AutoEQ import, diagnostics and logs, all of which need the width. Also added a one-tap "copy diagnostic report" in QAM, so reporting a problem no longer requires leaving the game |
+| 3.6.0 | **The QAM panel is paginated** — five tabs by intent (Play / Connect / Audio / Power / More) instead of one list that only grows. Playback, volume and gain on Play; discoverability, connected devices and A2DP negotiation on Connect; codec, latency and equalizer on Audio; screen-off and silence timeout on Power; one-time switches plus the diagnostics entry on More. Status pills and the version line stay visible on every tab. The tab bar is hand-written because `Tabs` from `@decky/ui` is built for the full page and four English labels overflow 415 px; it splits the width evenly so the bar does not shift when switching. The active tab is deliberately not persisted — QAM always opens on Play |
+| 3.7.0 | **Two QAM navigation bugs fixed, and a SteamOS-native visual pass** — choosing a codec or latency used to close the whole plugin panel (the native popup menu hands focus back and Steam falls back to dismissing the sidebar), so those are now inline option rows with no popup at all; scanning and pairing now happen inside the QAM panel instead of jumping to the full page; opening the full page closes the sidebar first so Back returns to the plugin rather than the main menu. Visually: 18 px pill corners became 3–4 px near-square ones, translucent white surfaces became opaque dark steps, the accent moved to Steam's blue, and both tab bars became text + a bottom indicator line |
+| 3.8.3 | **Three preset RPCs raised `KeyError: 'label'`** — switching the latency profile, codec or equalizer did take effect, but the RPC returned an error, so the UI popped a failure toast and people retried thinking it had not applied. The backend read `PRESETS[key]["label"]` while those tables only carry `label_key` (an i18n key). They now return the key and let the frontend translate it |
+| 3.8.2 | **The Video section of `wpctl status` was parsed as audio devices** — Video has its own `Sources:` list containing gamescope (`Video/Source`), and the parser only split on the second-level heading, so gamescope landed in the audio sources and was treated as an external player: the Play tab claimed something was playing, the auto-gain loop retried setting its volume every 2 s and flooded the log, and the frontend polled at 2 s forever. Now only nodes inside the Audio block are collected, with a fallback for older `wpctl` output that has no top-level blocks |
+| 3.8.1 | **Four bugs found by real-device screenshots** — the plugin's own equalizer node (`filter-chain-capture`) was being mistaken for an external source, so the Play tab claimed something was playing with no phone connected (and the frontend polled at 2 s forever); Bluetooth earbuds showed a laptop icon because only `phone` was recognised in BlueZ's `Icon`; the Power tab printed its heading twice; and the Audio tab was so tall that the latency section fell off-screen, now only the selected option shows its description |
+| 3.8.0 | **The full page is gone — everything lives in the QAM panel's five tabs** — devices (rename, scan, paired list with an expandable per-device menu for trust / repair / re-pair / remove), audio (presets inline, AutoEQ paste collapsed), power, and a More tab whose behavior switches stay visible while audio optimization, advanced settings and diagnostics collapse. Removing the second UI also removed ten places where both surfaces could edit the same setting and silently disagree |
 
 ---
 
@@ -509,7 +551,7 @@ MIT © 大肥鱼 (BigFatFish)
 > **把 Steam Deck 变成一台「好用的」蓝牙音箱与音频中枢。**
 > 手机、平板、电脑连上来就能放歌，声音从 Deck 那对素质不错的双喇叭出来。
 
-[![Version](https://img.shields.io/badge/version-3.5.0-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.8.3-blue.svg)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![SteamOS](https://img.shields.io/badge/SteamOS-3.7%2B-1a9fff.svg)](https://store.steampowered.com/steamos)
 
@@ -536,20 +578,41 @@ MIT © 大肥鱼 (BigFatFish)
 
 ## 截图
 
-全部在真机 Steam Deck 上截取（1280x800，英文界面）。
+全部在真机 Steam Deck 上截取（1280×800）。
 隐私信息（适配器 MAC、已配对设备名、家目录路径、Steam 头像）已像素化打码。
 
-| QAM 面板 | 设备与配对 |
-|---|---|
-| ![QAM 面板](docs/screenshots/02-qam-panel-top.jpg) | ![设备](docs/screenshots/04-devices.jpg) |
+面板按使用意图分成 5 个分页，想找的东西最多隔一次点击。
+下面每一张都是 **QAM 面板本身** —— 没有另一个全屏页需要跳转。
 
-| 编码器与延迟 | 均衡器 |
-|---|---|
-| ![编码器](docs/screenshots/06-codec.jpg) | ![均衡器](docs/screenshots/01-equalizer-presets.jpg) |
+**播放** —— 曲目卡片、音量、增益
 
-| 设置 | 行为与系统信息 |
+| English | 简体中文 |
 |---|---|
-| ![设置](docs/screenshots/05-settings.jpg) | ![行为](docs/screenshots/09-behavior-sysinfo.jpg) |
+| ![Play EN](docs/screenshots/01-qam-play-en.jpg) | ![播放](docs/screenshots/01-qam-play-zh.jpg) |
+
+**设备** —— 可发现开关、改名、已配对与已连接设备
+
+| English | 简体中文 |
+|---|---|
+| ![Devices EN](docs/screenshots/02-qam-devices-en.jpg) | ![设备](docs/screenshots/02-qam-devices-zh.jpg) |
+
+**音质** —— 编码器预设、延迟档位、均衡器
+
+| English | 简体中文 |
+|---|---|
+| ![Audio EN](docs/screenshots/03-qam-audio-en.jpg) | ![音质](docs/screenshots/03-qam-audio-zh.jpg) |
+
+**电源** —— 息屏、静音后自动断开
+
+| English | 简体中文 |
+|---|---|
+| ![Power EN](docs/screenshots/04-qam-power-en.jpg) | ![电源](docs/screenshots/04-qam-power-zh.jpg) |
+
+**更多** —— 行为开关，下面接音频优化 / 高级 / 诊断三个折叠组
+
+| English | 简体中文 |
+|---|---|
+| ![More EN](docs/screenshots/05-qam-more-en.jpg) | ![更多](docs/screenshots/05-qam-more-zh.jpg) |
 
 > 完整清单与说明：[docs/screenshots/README.md](docs/screenshots/README.md)
 
@@ -656,12 +719,21 @@ python pack.py          # 打包
 4. 放歌，声音从 Deck 出来
 5. 想调音色？全屏页 → **均衡器** → 选个预设
 
-第 2 步是**唯一**需要去一次全屏页的操作。之后所有常改的东西都在 QAM 里：
-音量、**编码器预设**、**延迟档位**、**静音后自动断开**、**复制诊断报告** ——
-这些都不用离开游戏。
+第 2 步是**唯一**需要去一次全屏页的操作。之后 QAM 面板按使用意图分成 5 页，
+想找的东西最多隔一次点击：
 
-全屏页是高级控制台：扫描配对、AutoEQ 导入、均衡器、12 项自检、日志查看。
-它们都需要屏幕宽度，所以放在那里。
+| 分页 | 内容 |
+|---|---|
+| **播放** | 曲目卡片与进度、音量、增益 |
+| **连接** | 可发现开关、已连接设备、A2DP 协商 |
+| **音质** | 编码器预设、延迟档位、均衡器预设 |
+| **电源** | 息屏、静音后自动断开 |
+| **更多** | 自动启动 / 保活 / 唤醒恢复 / 多输出、诊断、全屏入口 |
+
+状态徽章和版本号在每一页都可见。
+
+全屏页是高级控制台：扫描配对、AutoEQ 导入、均衡器曲线、音箱优化、
+抖动排查、12 项自检、日志查看。它们都需要屏幕宽度，所以放在那里。
 
 > 💡 首次配对建议在桌面模式试一次。个别手机（尤其 iOS）在游戏模式全屏时配对弹窗可能被 Steam 界面挡住。
 
@@ -879,7 +951,13 @@ decky-bt-speaker/
 │   ├── types.ts         # TS 类型
 │   ├── uiComposition.ts # Steam 内部合成层 hook（遮罩盖住顶栏）
 │   └── views/
-│       ├── Speaker.tsx        # QAM 面板
+│       ├── Speaker.tsx        # QAM 外壳（状态 + 分页条 + 内容分发）
+│       ├── qam/               # 每个 QAM 分页一个文件
+│       │   ├── QamTabs.tsx    #   分页条（手写，原因见 CHANGELOG）
+│       │   ├── QamConnect.tsx #   连接页
+│       │   ├── QamAudio.tsx   #   音质页
+│       │   ├── QamPower.tsx   #   电源页
+│       │   └── QamMore.tsx    #   更多页
 │       ├── DimOverlay.tsx     # 息屏遮罩（含手柄捕获）
 │       ├── BtSpeakerPage.tsx  # 全屏页壳层（布局 + Tab 切换）
 │       └── page/              # 每个 Tab 一个文件
@@ -913,7 +991,7 @@ python pack.py          # 打包 zip
 
 ## 版本历史
 
-见 [CHANGELOG.md](CHANGELOG.md)。当前 **v3.5.0**。
+见 [CHANGELOG.md](CHANGELOG.md)。当前 **v3.8.3**。
 
 | 版本 | 内容 |
 |---|---|
@@ -977,6 +1055,12 @@ python pack.py          # 打包 zip
 | 3.4.3 | **修息屏卡死、屏幕再也亮不回来**：关屏状态存在 Gamescope 合成器里，插件一重启就全忘了（进程内的定时器救不了已经死掉的进程）。三层兜底：启动时读 DRM 状态自愈、进程外的 systemd 用户定时器、心跳判据（音频不是可用信号 —— 手机连着不放歌时 `bluez_input` 依然是 `state=running`） |
 | 3.4.4 | **修看护每 2 分钟把活着的插件唤醒一次**：插件和看护盯的不是同一个心跳文件（`/tmp/...` vs `/run/user/1000/...`），因为 Decky 后端没有 `XDG_RUNTIME_DIR`。改成单一固定绝对路径，并给 `systemctl --user` 补上会话环境变量 |
 | 3.5.0 | **QAM 优先：三个真正常改的设置不用再跳全屏页** —— 编码器、延迟档位、静音断开搬进 QAM 面板，用原生下拉和防抖滑杆。全屏页保留为高级控制台（扫描配对、AutoEQ 导入、诊断、日志都需要宽度）。另在 QAM 加了「一键复制诊断报告」，报问题时不用离开游戏 |
+| 3.6.0 | **QAM 面板分页** —— 按使用意图分成 5 页（播放 / 连接 / 音质 / 电源 / 更多），不再是一条只会越堆越长的列表。播放页放曲目卡片、音量、增益；连接页放可发现、已连接设备、A2DP 协商；音质页放编码器、延迟、均衡器；电源页放息屏与静音断开；更多页放一次性开关和诊断入口。状态徽章和版本号在每页都可见。分页条是手写的，因为 `@decky/ui` 的 `Tabs` 是为全屏页设计的、4 个英文标签在 415px 里会溢出；均分宽度保证切换时整条不跳动。当前页刻意不持久化 —— 每次打开 QAM 都从播放页开始 |
+| 3.7.0 | **修两个 QAM 导航 bug，并按 SteamOS 语言重做视觉** —— 选编码器/延迟会关掉整个插件面板（原生弹出菜单交还焦点失败时，Steam 兜底收起侧栏），改成无弹出菜单的内联选项行；扫描配对从「跳全屏页」改为在 QAM 内完成；打开全屏页先收起侧栏，返回时回到插件而不是主菜单。视觉上：18px 胶囊圆角改为 3~4px 近方角，半透明白底改为不透明深色阶，强调色改用 Steam 的蓝，两处 Tab 条都改成「文字 + 底部指示线」 |
+| 3.8.3 | **三个预设 RPC 抛 `KeyError: 'label'`** —— 切换延迟档位、编码器、均衡器其实都生效了，但 RPC 返回错误，前端弹「失败」提示，用户以为没切成而反复点。后端读的是 `PRESETS[key]["label"]`，而这些表里只有 `label_key`（i18n key）。现在回传 key 让前端翻译 |
+| 3.8.2 | **`wpctl status` 的 Video 区块被当成音频设备** —— Video 下也有 `Sources:`，里面是 gamescope（`Video/Source`），而解析器只按二级标题切分，于是 gamescope 进了音频 sources 被当成外部音源：播放页显示虚假「正在播放」，自动增益每 2 秒重试改它的音量导致日志刷屏，前端还永远按 2 秒高频轮询。现在只收集 Audio 区块内的节点，并对没有顶层区块的老版 `wpctl` 输出做了兼容 |
+| 3.8.1 | **真机截图暴露的 4 个 bug** —— 插件自己的均衡器节点（`filter-chain-capture`）被误判成外部音源，导致没连手机却显示「正在播放」（前端还因此永远按 2 秒高频轮询）；蓝牙耳机显示成笔记本图标，因为只认 BlueZ `Icon` 里的 `phone`；电源页标题重复打印两遍；音质页太高把延迟档位挤出屏幕，现在只有选中项显示描述 |
+| 3.8.0 | **全屏页删除 —— 所有功能并入 QAM 的 5 个分页** —— 设备（改名、扫描、已配对列表，点 `⋯` 展开信任/修复/重新配对/移除）、音质（预设内联，AutoEQ 粘贴折叠）、电源，以及「更多」页（行为开关常显，音频优化/高级/诊断折叠）。删掉第二个界面同时消灭了 10 处「两边都能改同一设置、值会互相打架」的问题 |
 
 ---
 

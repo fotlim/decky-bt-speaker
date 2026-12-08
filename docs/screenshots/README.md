@@ -1,31 +1,116 @@
 # Screenshots / 截图
 
-All screenshots are captured on a real Steam Deck (1280x800, English UI).
-隐私信息（MAC 地址、已配对设备名、家目录路径、Steam 头像、截图工具浮层）已全部打码。
+All captured on a real Steam Deck (1280×800, SteamOS 3.9.5, Game Mode).
+Privacy details (adapter MAC, paired device names, home path, Steam avatar)
+are pixelated.
 
-| # | File | What it shows |
-|---|---|---|
-| 01 | `01-equalizer-presets.jpg` | Equalizer presets / 均衡器预设 |
-| 02 | `02-qam-panel-top.jpg` | QAM panel (top) / QAM 面板上半 |
-| 03 | `03-qam-panel-bottom.jpg` | QAM panel (bottom) / QAM 面板下半 |
-| 04 | `04-devices.jpg` | Devices & pairing / 设备与配对 |
-| 05 | `05-settings.jpg` | Device name & speaker tuning / 设备名与音箱优化 |
-| 06 | `06-codec.jpg` | Codec / latency / audio focus / 编码器、延迟、音频焦点 |
-| 07 | `07-audio-focus.jpg` | Audio focus & power saving / 音频焦点与省电 |
-| 08 | `08-volume-latency.jpg` | Volume normalization & latency / 音量归一化与延迟档位 |
-| 09 | `09-behavior-sysinfo.jpg` | Behavior & system info / 行为与系统信息 |
+全部在真机 Steam Deck 上截取（1280×800，SteamOS 3.9.5，游戏模式）。
+隐私信息（适配器 MAC、已配对设备名、家目录路径、Steam 头像）已打码。
 
 ---
 
-## 隐私处理说明 / Privacy
+## QAM panel — five tabs / QAM 面板 —— 5 个分页
 
-打码方式为**像素化（马赛克）**，不可逆。具体处理了：
+The panel is split by **intent**, not by control size: you look for things
+by what you want to do ("I want to save power" → Power), not by what widget
+it is.
 
-| 项目 | 出现在 |
+面板按**使用意图**划分，而不是按控件形态：用户是按「我想省电」这样的
+意图找东西的。
+
+### Play / 播放
+
+| English | 简体中文 |
 |---|---|
-| Steam 头像（右上角） | 全部 9 张 |
-| 蓝牙适配器 MAC 地址 | 04、05 |
-| 已配对设备名（LIBERTYLYN） | 04 |
-| 家目录路径 `/home/deck/` | 05 |
-| 游戏库背景封面 | 02、03 |
-| 第三方截图工具浮层 | 06（已改用无浮层版本） |
+| ![](01-qam-play-en.jpg) | ![](01-qam-play-zh.jpg) |
+
+Track card with progress, volume steps, absolute gain.
+
+> ⚠️ These shots predate v3.8.1. They show `Now playing: filter-…` with
+> no phone connected — that was a **real bug**, now fixed: the plugin's own
+> equalizer node (`filter-chain-capture`) was being mistaken for an external
+> source. See CHANGELOG 3.8.1.
+
+曲目卡片与进度、音量档位、绝对增益。
+
+> ⚠️ 这两张是 v3.8.1 之前的截图。当时没连手机却显示「正在播放：filter-…」
+> —— 那是个**真 bug**，已修：插件自己的均衡器节点（`filter-chain-capture`）
+> 被误判成了外部音源。详见 CHANGELOG 3.8.1。
+
+### Devices / 设备
+
+| English | 简体中文 |
+|---|---|
+| ![](02-qam-devices-en.jpg) | ![](02-qam-devices-zh.jpg) |
+
+Discoverable switch, rename, paired devices (tap `⋯` to expand trust /
+repair / re-pair / remove), then scanning.
+
+> The device icons in these shots are all laptops — also a **real bug**,
+> fixed in v3.8.1: only `Icon` values containing `phone` were recognised,
+> so earbuds and speakers fell back to the computer icon.
+
+可发现开关、改名、已配对设备（点 `⋯` 展开信任 / 修复 / 重新配对 / 移除），
+再往下是扫描。
+
+> 这两张里设备图标全是笔记本 —— 同样是**真 bug**，v3.8.1 已修：
+> 原来只认 `Icon` 里含 `phone` 的，耳机和音箱都回退成电脑图标。
+
+### Audio / 音质
+
+| English | 简体中文 |
+|---|---|
+| ![](03-qam-audio-en.jpg) | ![](03-qam-audio-zh.jpg) |
+
+Codec preset, latency profile, equalizer presets, AutoEQ import (collapsed).
+
+> In these shots every option shows its description, which pushed the
+> latency section off-screen. v3.8.1 made descriptions appear only on the
+> selected option, so all options fit at a glance.
+
+编码器预设、延迟档位、均衡器预设、AutoEQ 导入（折叠）。
+
+> 这两张里每个选项都带描述，把延迟档位挤到了屏幕外。
+> v3.8.1 改成只有选中项显示描述，所有选项一眼可见。
+
+### Power / 电源
+
+| English | 简体中文 |
+|---|---|
+| ![](04-qam-power-en.jpg) | ![](04-qam-power-zh.jpg) |
+
+Screen off while audio keeps playing, and auto-disconnect after silence.
+
+> The section heading and the button both said "Turn off screen (keep
+> playing)" — a duplicate-title bug, fixed in v3.8.1.
+
+息屏但音频继续播放，以及静音后自动断开。
+
+> 标题和按钮文字重复了同一句「息屏当音箱（继续播放）」——
+> 重复标题的 bug，v3.8.1 已修。
+
+### More / 更多
+
+| English | 简体中文 |
+|---|---|
+| ![](05-qam-more-en.jpg) | ![](05-qam-more-zh.jpg) |
+
+Behavior switches stay visible; audio optimization, advanced settings and
+diagnostics are collapsible groups.
+
+> v3.8.1 added a one-line summary under each collapsed group, so you can
+> tell what is inside without opening it.
+
+行为开关常显；音频优化、高级、诊断是可折叠分组。
+
+> v3.8.1 给每个折叠组加了一行内容摘要，不展开也能知道里面有什么。
+
+---
+
+## Capturing your own / 自己截图
+
+Game Mode: hold **STEAM** + **R1**, or press the `···` button and use the
+screenshot entry. Files land in `/home/deck/Pictures/`.
+
+游戏模式：按住 **STEAM** + **R1**，或按 `···` 键选择截图。
+文件保存在 `/home/deck/Pictures/`。

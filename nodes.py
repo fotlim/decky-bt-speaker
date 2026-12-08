@@ -42,6 +42,19 @@ _NODE_RE = re.compile(r"^\s*[\u2502\u251c\u2514\u2500\u250c\u2510\u252c\u2534\u2
 # 分节标题，例如 " ├─ Sinks:"
 _SECTION_RE = re.compile(r"[\u2502\u251c\u2514\u2500\u250c\u2510\u252c\u2534\u253c\s]*([A-Za-z][A-Za-z ]*):\s*$")
 
+# 顶层区块标题，例如 "Audio" / "Video"。
+#
+# ⚠️ 必须和 `_SECTION_RE` 区分开：`_SECTION_RE` 匹配的是**缩进的**二级标题
+# （" ├─ Sources:"），而顶层区块是**顶格**的单词，后面没有冒号：
+#
+#     Audio
+#      ├─ Sources:
+#     Video
+#      ├─ Sources:          <- 这个不是音频设备！
+#
+# 这里要求行首非空白、整行只是一个字母开头的单词，且**不以冒号结尾**。
+_TOP_SECTION_RE = re.compile(r"^([A-Za-z][A-Za-z0-9 _-]*?)\s*$")
+
 SECTION_KEYS = {
     "Sinks": "sinks",
     "Sources": "sources",
@@ -55,18 +68,60 @@ def parse_status(text):
     """把 `wpctl status` 输出解析成 {sinks: [...], sources: [...], ...}。
 
     每个节点是 dict：{id, name, volume, default}
+
+    ⚠️⚠️ 血泪教训（v3.8.2，真机日志确认）
+    ------------------------------------
+    `wpctl status` 输出里有**多个顶层区块**，每个都可能有 `Sources:`：
+
+        Audio
+         ├─ Devices:
+         ├─ Sinks:
+         ├─ Sources:          <- 我们要的
+         ...
+        Video
+         ├─ Sources:          <- 这里是 gamescope (Video/Source)！
+         ...
+
+    旧实现只按 `Sources:` 这种二级标题切分，**不区分它在哪个顶层区块下**，
+    于是 Video 的 Sources 也被收进 `sources` 列表。结果：
+
+      - `find_bt_input` 把 `gamescope`（Video/Source，id 93）当成外部音源
+      - 界面显示「正在播放」，`live` 非空 → 前端永远 2 秒高频轮询
+      - `_apply_auto_gain` 每 2 秒尝试改它的音量 → 日志刷屏
+        「Auto-gain failed: Node 93 does not support volume」
+
+    修法：**只在 Audio 顶层区块内**收集节点。Video 及其它区块一律跳过。
     """
     out = {"sinks": [], "sources": [], "streams": [], "devices": [], "clients": []}
     current = None
+    # 当前所处的顶层区块（"audio" / "video" / ...）。只在 audio 里收节点。
+    in_audio = False
+    # 这份输出里是否出现过顶层区块标题。
+    #
+    # ⚠️ 为什么要这个标记：`wpctl status` 的格式**因版本而异**。
+    #    新版（0.5.x，SteamOS 3.9 上是这个）会分 Audio / Video 两个顶层区块；
+    #    老版本直接列 Clients/Sinks/Sources，没有顶层标题。
+    #    如果无脑要求「必须在 Audio 里」，老格式就会解析出空列表 ——
+    #    所以只有**确实出现过顶层标题**时才启用区块过滤。
+    seen_top = False
     for raw in (text or "").splitlines():
         line = raw.rstrip()
         if not line.strip():
+            continue
+        # 顶层区块标题：顶格且不以 ├ └ │ 等树线开头
+        top = _TOP_SECTION_RE.match(line)
+        if top:
+            seen_top = True
+            in_audio = top.group(1).strip().lower().startswith("audio")
+            current = None
             continue
         m = _SECTION_RE.match(line)
         if m:
             key = SECTION_KEYS.get(m.group(1).strip())
             if key:
-                current = key
+                # Video 区块里的 Sources/Sinks 不是音频设备，直接忽略。
+                # 但若整份输出没有顶层区块（老格式），就全部接受。
+                current = key if (in_audio or not seen_top) else None
                 continue
         if current is None:
             continue
@@ -154,9 +209,25 @@ def find_bt_input(status_text):
 #   - Steam Deck（AMD）：Family 17h/19h HD Audio Controller Headset Microphone
 #   - Intel 平台：sof-hda-dsp / HDA Intel PCH
 #   - 通用：analog-input / internal
+#   - **插件自己创建的 filter-chain / combine-stream 节点**
 #
 # ⚠️ 宁可多列：漏掉一个词就会把内置麦克风当成外部蓝牙源，
 #    引发「虚假正在播放 + 自动增益打到麦克风」的连锁问题。
+#
+# ⚠️⚠️ 血泪教训（v3.8.1，真机截图确认）
+# ------------------------------------
+# 均衡器开启后，Sources 里会多出**插件自己**的处理节点，名字形如：
+#
+#     filter-chain-capture [Stream/Input/Source/Virtual]
+#     filter-chain-playback
+#     bt-speaker-eq
+#
+# 它不是外部音源，但旧列表里一个词都不匹配，于是被兜底逻辑判成
+# `external` —— 界面上就出现「正在播放：filter-chain-ca...」+「外部音源」，
+# 而且手机根本没连。同时 `_apply_auto_gain` 会去改这个虚拟节点的音量。
+#
+# 多输出（combine-stream）也有同样的问题，节点名叫 `combine-stream` /
+# `bt-speaker-multi`。这些**全是插件自己造的**，必须排除。
 _BUILTIN_HINTS = (
     "built-in", "builtin", "alsa_input", "internal",
     "family 17h", "family 19h",           # AMD Deck / 常见 APU
@@ -165,6 +236,12 @@ _BUILTIN_HINTS = (
     "realtek", "analog-input", "analog input",
     "microphone", "mic",                   # 内置麦克风（蓝牙源不会叫这个）
     "headset microphone",
+    # ---- 插件自己创建的处理节点（v3.8.1）----
+    "filter-chain", "filter_chain",        # 均衡器
+    "combine-stream", "combine_stream",    # 多输出同步
+    "bt-speaker-eq", "bt-speaker-multi",   # 上面两者的显式命名
+    "virtual",                             # PipeWire 虚拟节点通用标记
+    "stream/input/source", "stream/input", # wpctl 对虚拟 source 的标注
 )
 
 

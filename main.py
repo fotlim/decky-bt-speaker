@@ -1597,10 +1597,13 @@ class Plugin:
         await self.wpcfg.restart()
 
         info = await quality.read_card_info()
+        # ⚠️ v3.8.2：`CODEC_PRESETS` 里只有 `label_key`（i18n key），没有 `label`。
+        # 原来读 `["label"]` 会抛 KeyError —— 设置生效了但 RPC 报错，
+        # 前端弹「失败」，用户以为没切成。回传 key，由前端翻译。
         return {
             "ok": True,
             "preset": preset,
-            "label": quality.CODEC_PRESETS[preset]["label"],
+            "label_key": quality.CODEC_PRESETS[preset].get("label_key", ""),
             "active_profile": info.get("active"),
             "available": info.get("available", []),
         }
@@ -1774,10 +1777,11 @@ class Plugin:
         self.settings["eq_preset"] = preset
         self._save_settings()
         await self._restart_pipewire()
+        # ⚠️ v3.8.2：同上 —— `eq.PRESETS` 只有 `label_key`，没有 `label`。
         return {
             "ok": True,
             "preset": preset,
-            "label": eq.PRESETS[preset]["label"],
+            "label_key": eq.PRESETS[preset].get("label_key", ""),
             "installed": eq.EqConfig.installed(),
         }
 
@@ -1874,11 +1878,19 @@ class Plugin:
         self.settings["latency_profile"] = profile
         self._save_settings()
         await self.wpcfg.restart()
+        # ⚠️ v3.8.2（真机 RPC 验证发现）：这里原来读 `["label"]`，但
+        # `LATENCY_PROFILES` 里只有 `label_key`（i18n key），没有 `label`。
+        # 于是每次切换延迟档位都抛 `KeyError: 'label'` —— 设置本身生效了，
+        # 但 RPC 返回错误，前端弹「失败」提示，用户以为没切成。
+        #
+        # 后端不该拼人话文案（那会把中文写进 Python），所以只回传
+        # `label_key`，由前端 `t()` 翻译。
+        prof = output.LATENCY_PROFILES[profile]
         return {
             "ok": True,
             "profile": profile,
-            "label": output.LATENCY_PROFILES[profile]["label"],
-            "latency_ms": output.LATENCY_PROFILES[profile]["latency_ms"],
+            "label_key": prof.get("label_key", ""),
+            "latency_ms": prof.get("latency_ms", 0),
         }
 
     @_safe

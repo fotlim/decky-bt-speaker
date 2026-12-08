@@ -463,8 +463,11 @@ def test_a2dp_stale_state():
     check("断开后从集合里剔除",
           "self._a2dp_ever_ready &= still" in src, "")
 
-    # 前端条件必须排除 stale，否则后端白算
-    tsx = io.open("src/views/Speaker.tsx", encoding="utf-8").read()
+    # 前端条件必须排除 stale，否则后端白算。
+    # ⚠️ v3.6.0 起这段 JSX 搬到了 views/qam/QamConnect.tsx（QAM 分页重构），
+    #    所以这里搜**整个 qam 目录 + Speaker.tsx**，而不是写死一个文件名 ——
+    #    否则每次拆分文件测试都会假失败。
+    tsx = _qam_source()
     check("前端协商提示排除 stale 状态",
           "!state.a2dp.stale" in tsx, "")
 
@@ -517,6 +520,33 @@ def test_unload_does_not_touch_system():
           "async def disconnect_all(self):" in src, "")
 
 
+def _qam_source():
+    """把 QAM 相关的所有前端源码拼成一份，供「某功能是否在 QAM 里」的断言用。
+
+    为什么不再写死 `Speaker.tsx`？
+    -----------------------------
+    v3.6.0 把 QAM 拆成了外壳（Speaker.tsx）+ 5 个分页（views/qam/*.tsx）。
+    如果测试继续只读 Speaker.tsx，那么**功能搬进分页就会被判成功能丢失** ——
+    这是假失败，会逼着以后不敢拆文件。反过来，只看整个目录也仍然能锁住
+    「功能在 QAM 里」这个真正的意图（全屏页在 views/page/ 下，不在此列）。
+
+    注意只收 `views/qam/` 和 `views/Speaker.tsx`，**不收** `views/page/` ——
+    那是全屏页，功能搬到那里才是真的「搬回全屏页」，应当被测试发现。
+    """
+    import io
+    import os
+    parts = []
+    shell = "src/views/Speaker.tsx"
+    if os.path.isfile(shell):
+        parts.append(io.open(shell, encoding="utf-8").read())
+    qam_dir = "src/views/qam"
+    if os.path.isdir(qam_dir):
+        for fn in sorted(os.listdir(qam_dir)):
+            if fn.endswith(".tsx"):
+                parts.append(io.open(os.path.join(qam_dir, fn), encoding="utf-8").read())
+    return "\n".join(parts)
+
+
 def test_qam_has_high_frequency_settings():
     """v3.5.0：三个最常改的设置必须在 QAM 里，不能只存在于全屏页。
 
@@ -525,19 +555,21 @@ def test_qam_has_high_frequency_settings():
     在游戏里那一跳会把画面切走，代价远高于控件本身的复杂度。
 
     这个测试锁住三件事，防止以后重构时又悄悄搬回去：
-    1. 三个控件都在 Speaker.tsx 里（QAM 面板）
+    1. 三个控件都在 QAM 里（外壳或任一分页）
     2. 它们调的是对应的后端接口
     3. 静音滑杆仍然做防抖（否则拖一下就是二十来次 RPC）
 
     同时锁住「复制诊断报告」在 QAM —— 这是对 #1206 审核意见
     （用户没法自己排查问题）的直接回应，不该被无声移除。
     """
-    import io
-    tsx = io.open("src/views/Speaker.tsx", encoding="utf-8").read()
+    tsx = _qam_source()
 
     # 1. 三个控件在场
-    check("QAM 有编码器下拉", "<DropdownItem" in tsx, "")
-    check("QAM 有延迟档位下拉", "pickLatency" in tsx, "")
+    # ⚠️ v3.7.0：编码器/延迟从 DropdownItem（弹出菜单）改成内联选项行。
+    #    原因见 test_qam_uses_inline_options —— 弹出菜单关闭时会把整个
+    #    QAM 面板一起收起（真机 bug）。所以这里断言的是「有选项组」。
+    check("QAM 有内联选项组", "QamOptionRows" in tsx, "")
+    check("QAM 有延迟档位选项", "pickLatency" in tsx, "")
     check("QAM 有静音断开滑杆", "<SliderField" in tsx, "")
 
     # 2. 调的是对应后端接口
@@ -555,11 +587,305 @@ def test_qam_has_high_frequency_settings():
     check("QAM 有复制诊断报告", "api.report()" in tsx, "")
     check("复制走剪贴板", "clipboard.writeText" in tsx, "")
 
-    # 5. 全屏页仍然保留（它是高级控制台，不能被删掉）
+    # 5. v3.8.0：全屏页已删除，所有功能必须在 QAM 里。
+    #    这里反过来断言「不该再有全屏页」—— 防止有人又加回来造成双界面。
     import os
-    check("全屏页仍在（高级控制台）",
-          os.path.isfile("src/views/BtSpeakerPage.tsx"), "")
-    check("诊断 Tab 仍在", os.path.isfile("src/views/page/DiagTab.tsx"), "")
+    check("全屏页已删除", not os.path.isfile("src/views/BtSpeakerPage.tsx"), "")
+    check("page/ 目录已删除", not os.path.isdir("src/views/page"), "")
+
+
+def test_qam_uses_inline_options():
+    """v3.7.0：QAM 里不能用会弹菜单的控件（真机 bug）。
+
+    用户反馈：「点击选项返回后会退回插件主面板」。
+
+    根因：`DropdownItem` 弹出 Steam 原生菜单（ContextMenu），选中后菜单
+    关闭，`NavigationManager` 要把焦点还给 QAM 里的触发元素。恢复失败时
+    Steam 会走「关闭当前侧栏」的兜底路径 —— QAM 面板本身就是侧栏，
+    于是整个插件面板被收起。
+
+    这是 Steam 内部行为，插件改不了，只能**不用弹出菜单**。
+    内联选项没有菜单，也就没有焦点往返。
+
+    这个测试防止以后为了「省空间」又把 DropdownItem 加回来。
+    """
+    import io
+    qam = _qam_source()
+
+    check("QAM 不用 DropdownItem", "<DropdownItem" not in qam, "")
+    check("QAM 不用 Dropdown 组件", "<Dropdown " not in qam and "<Dropdown\n" not in qam, "")
+    check("有内联选项组件 QamOptionRows", "QamOptionRows" in qam, "")
+    # 选项组本身只挂 onActivate（双触发坑）
+    tabs = io.open("src/views/qam/QamTabs.tsx", encoding="utf-8").read()
+    check("选项组不挂 onClick", "onClick={" not in tabs, "")
+
+
+def test_qam_scan_is_inline():
+    """v3.7.0：扫描配对必须在 QAM 内联完成，不能跳全屏页。
+
+    用户反馈：「扫描设备会跳到之前的全屏面板上」。
+
+    原设计认为扫描列表需要宽度（名称 + 信号条 + 按钮），QAM 塞不下，
+    所以给了个跳转入口。但实际代价很高：画面被盖住、游戏被打断、
+    回来还要再点一次 —— 而用户的心智是「我在这里点扫描，
+    结果就该出现在这里」。
+
+    实测 QAM 的 ~415px 放得下紧凑版设备行，所以内联。
+    """
+    import io
+    connect = io.open("src/views/qam/QamDevices.tsx", encoding="utf-8").read()
+
+    check("连接页有内联扫描", "QamScan" in connect, "")
+    check("扫描调 scanStart", "api.scanStart(" in connect, "")
+    check("扫描调 scanList", "api.scanList(" in connect, "")
+    check("扫描调 scanStop", "api.scanStop(" in connect, "")
+    check("扫描能配对", "api.pairDeviceFull(" in connect, "")
+    # 卸载时必须主动停后端扫描，否则切页后白占射频
+    check("卸载时停止后端扫描",
+          "api.scanStop().catch(" in connect, "")
+    # 连接页不该再有跳全屏页的入口
+    check("连接页不再跳全屏页", "Navigation.Navigate" not in connect, "")
+
+
+def test_qam_is_paginated():
+    """v3.6.0：QAM 必须分页，否则内容会无限增长成一条长滚动列表。
+
+    为什么值得锁住
+    -------------
+    v3.5.0 把三个设置塞进 QAM 后，面板变成「状态 + 设备 + 播放卡片 +
+    音量 + 增益 + 3 个设置 + 息屏 + 2 个按钮 + 版本号」的单列长滚动。
+    用户要滚很久才能找到东西，而**新功能只能继续往下堆**。
+
+    分页把内容按使用场景切开（播放 / 连接 / 音质 / 电源 / 更多），
+    每页都能在视口内看完。这个测试防止以后又把它合回一页：
+
+    1. 存在分页条组件，且它用 flex:1 均分（自适应会让切换时整条跳动）
+    2. 外壳里有 5 个分页且都渲染了对应内容
+    3. 分页状态**不持久化**到 settings —— 每次打开 QAM 都从「播放」开始
+    """
+    import io
+    import os
+
+    tabs_path = "src/views/qam/QamTabs.tsx"
+    check("有分页条组件", os.path.isfile(tabs_path), "")
+    if os.path.isfile(tabs_path):
+        tabs = io.open(tabs_path, encoding="utf-8").read()
+        check("分页条均分宽度（flex:1）", "flex: 1" in tabs, "")
+        # ⚠️ 只找真实的 JSX 属性 `onClick={`，不能直接搜 "onClick" ——
+        #    文件里的注释本身就写着「不挂 onClick」，会被误判成失败。
+        check("分页条不挂 onClick（避免双触发）",
+              "onActivate" in tabs and "onClick={" not in tabs, "")
+
+    shell = io.open("src/views/Speaker.tsx", encoding="utf-8").read()
+    for key in ("play", "devices", "audio", "power", "more"):
+        check("分页 %s 已接线" % key, '"%s"' % key in shell, "")
+
+    check("分页状态用 useState（不持久化）",
+          "useState<QamTab>" in shell, "")
+    check("默认从播放页开始", 'useState<QamTab>("play")' in shell, "")
+
+    # 各分页组件都必须真的存在
+    for fn in ("QamDevices.tsx", "QamAudio.tsx", "QamPower.tsx", "QamMore.tsx", "QamDiag.tsx"):
+        check("分页文件 %s 存在" % fn,
+              os.path.isfile(os.path.join("src/views/qam", fn)), "")
+
+
+
+def test_no_feature_lost_after_full_page_removal():
+    """v3.8.0：全屏页删除后，每个用户可见功能都必须在 QAM 里有入口。
+
+    背景：全屏页有 4 个 Tab（设备/设置/均衡器/诊断），删掉时很容易
+    漏掉某个功能 —— 实际审核中就发现两处：
+      - 音量归一化（set_volume_baseline / reset_volume_baseline）丢了入口
+      - 重新配对（repair_device）丢了入口
+    后端 RPC 都还在，但界面上点不到，等于功能消失。
+
+    这个测试逐个断言「关键功能在 QAM 源码里有调用」，防止以后再漏。
+    """
+    import io as _io
+    import os as _os
+
+    qam = ""
+    for fn in sorted(_os.listdir("src/views/qam")):
+        if fn.endswith(".tsx"):
+            qam += _io.open(_os.path.join("src/views/qam", fn), encoding="utf-8").read()
+    qam += _io.open("src/views/Speaker.tsx", encoding="utf-8").read()
+
+    # 全屏页时代每个 Tab 的核心能力，逐项确认还有入口
+    required = {
+        "改名": "api.setAlias(",
+        "扫描": "api.scanStart(",
+        "配对": "api.pairDeviceFull(",
+        "连接/断开": "api.deviceAction(",
+        "重新配对": "api.repairDevice(",
+        "编码器": "api.setCodecPreset(",
+        "延迟档位": "api.setLatencyProfile(",
+        "均衡器预设": "api.setEqPreset(",
+        "AutoEQ 导入": "api.importAutoeq(",
+        "移除均衡器": "api.removeEq(",
+        "静音断开": "api.setSilenceTimeout(",
+        "多输出": "api.setMultiOutput(",
+        "音箱优化": "api.applyTuning(",
+        "取消音箱优化": "api.removeTuning(",
+        "音频焦点": "api.setFocusMode(",
+        "重启配对agent": "api.restartAgent(",
+        "抖动修复": "api.fixStutter(",
+        "抖动诊断": "api.diagnoseStutter(",
+        "音量归一化-设基线": "api.setVolumeBaseline(",
+        "音量归一化-重置": "api.resetVolumeBaseline(",
+        "自检": "api.diagnose(",
+        "日志": "api.getLog(",
+        "诊断报告": "api.report(",
+        "息屏": "api.dimScreen(",
+    }
+    missing = [name for name, sig in required.items() if sig not in qam]
+    check("全屏页删除后无功能丢失", not missing, "缺失: " + ", ".join(missing))
+    for name, sig in required.items():
+        check("QAM 有入口：%s" % name, sig in qam, "")
+
+
+
+def test_filter_chain_not_treated_as_external_source():
+    """v3.8.1（真机截图确认）：插件自己的 filter-chain 节点不能被当成外部音源。
+
+    截图现象：手机没连，播放页却显示
+        「正在播放：filter-chain-ca...」+「外部音源」
+
+    根因：均衡器开启后 PipeWire 会创建 `filter-chain-capture` 这个
+    **虚拟 source**。`find_bt_input` 的兜底逻辑是「Sources 里不是内置
+    设备的就当外部蓝牙源」，而 `filter-chain` 不在内置关键词表里，
+    于是被误判成 external。
+
+    连锁后果：
+      - 界面显示虚假的「正在播放」
+      - `_apply_auto_gain` 去改这个虚拟节点的音量
+      - 前端因为 live 非空，永远按 2 秒高频轮询（白耗电）
+
+    这个测试锁住「插件自建节点必须被排除」。
+    """
+    import sys
+    sys.path.insert(0, ".")
+    import nodes
+
+    # 均衡器 / 多输出开启后的典型 Sources 输出
+    cases = [
+        ("filter-chain-capture", "filter-chain-capture [Stream/Input/Source/Virtual] [vol: 1.00]"),
+        ("filter-chain", "filter-chain [vol: 1.00]"),
+        ("combine-stream", "combine-stream [vol: 1.00]"),
+        ("bt-speaker-eq", "bt-speaker-eq [vol: 1.00]"),
+    ]
+    for label, line in cases:
+        status = "Audio\n \u251c\u2500 Sources:\n \u2502      49. Built-in Audio Microphone [vol: 1.00]\n \u2502      51. %s\n" % line
+        r = nodes.find_bt_input(status)
+        check("不把 %s 当外部音源" % label, r is None,
+              "误判为: %s" % (r["name"] if r else ""))
+
+    # 真正的蓝牙源仍然要能识别出来
+    status_real = "Audio\n \u251c\u2500 Sources:\n \u2502      49. Built-in Audio Microphone [vol: 1.00]\n \u2502      53. Pixel 7 [vol: 0.80]\n"
+    r = nodes.find_bt_input(status_real)
+    check("真实蓝牙源仍能识别", r is not None and "Pixel" in r["name"],
+          "got: %s" % (r["name"] if r else None))
+
+
+
+def test_video_section_sources_ignored():
+    """v3.8.2（真机日志确认）：Video 区块的 Sources 不能被当成音频设备。
+
+    现象：装了 v3.8.1 后日志每 2 秒刷
+        Auto-gain failed: set node 93 volume failed:
+        Node 93 does not support volume
+
+    根因：`wpctl status` 有**多个顶层区块**，Video 里也有 `Sources:`，
+    里面是 gamescope（`Video/Source`）。旧解析器只按二级标题切分、
+    不区分顶层区块，于是把 gamescope 收进 `sources` 列表 →
+    `find_bt_input` 当成外部音源 → live 非空 → 每 2 秒自动增益失败。
+
+    这个测试用真机原始输出锁住「只解析 Audio 区块」。
+    """
+    import sys
+    sys.path.insert(0, ".")
+    import nodes
+
+    real = (
+        "Audio\n"
+        " \u251c\u2500 Sources:\n"
+        " \u2502      62. Audio Coprocessor Internal Microphone [vol: 1.00]\n"
+        " \u2514\u2500 Streams:\n"
+        "\n"
+        "Video\n"
+        " \u251c\u2500 Sources:\n"
+        " \u2502  *   93. (null)\n"
+        " \u2514\u2500 Streams:\n"
+    )
+    p = nodes.parse_status(real)
+    ids = [n["id"] for n in p["sources"]]
+    check("Video 的 sources 不被收进音频 sources", 93 not in ids,
+          "sources ids = %s" % ids)
+    check("Audio 的 sources 仍被正确收集", 62 in ids, "sources ids = %s" % ids)
+
+    r = nodes.find_bt_input(real)
+    check("gamescope 不被当成外部音源", r is None,
+          "误判为: %s" % (r["name"] if r else None))
+
+
+
+def test_preset_rpcs_return_label_key_not_label():
+    """v3.8.2（真机 RPC 验证发现）：预设类 RPC 不能读不存在的 `label` 键。
+
+    真机现象：切换延迟档位时前端弹「失败」提示，但设置其实生效了。
+    SSH 直调 RPC 才看到真实错误：
+
+        set_latency_profile("low") -> {'__bt_error__': "KeyError: 'label'"}
+
+    根因：`LATENCY_PROFILES` / `CODEC_PRESETS` / `eq.PRESETS` 里存的都是
+    **`label_key`（i18n key）**，没有 `label`。后端拼不了人话文案
+    （那会把中文写进 Python），所以只能回传 key 让前端翻译。
+
+    同一个错误在三个 RPC 里各有一份：
+      - set_latency_profile
+      - set_codec_preset
+      - set_eq_preset
+
+    这个测试同时断言「三处都不再读 label」和「三处都回传 label_key」，
+    并验证预设字典里确实没有 `label` 键（防止未来有人加了 label 又让
+    测试误判为通过）。
+    """
+    import io as _io
+    import sys
+    sys.path.insert(0, ".")
+
+    main_src = _io.open("main.py", encoding="utf-8").read()
+
+    # 1. 三个 RPC 都不能再读 ["label"]
+    for name in ("set_latency_profile", "set_codec_preset", "set_eq_preset"):
+        start = main_src.find("async def %s(" % name)
+        check("找到 RPC %s" % name, start > 0, "")
+        if start < 0:
+            continue
+        end = main_src.find("@_safe", start)
+        body = main_src[start:end if end > 0 else len(main_src)]
+        # ⚠️ 只看**代码行**，排除注释 —— 修复说明里必然会提到
+        #    `["label"]` 这个错误写法，直接全文搜会把它也算成违规。
+        code_lines = [
+            ln for ln in body.splitlines()
+            if not ln.strip().startswith("#")
+        ]
+        code = "\n".join(code_lines)
+        check("%s 不再读 [\"label\"]" % name, '["label"]' not in code, "")
+        check("%s 回传 label_key" % name, "label_key" in body, "")
+
+    # 2. 预设字典里确实只有 label_key，没有 label
+    import output
+    import quality
+    import eq
+    for label, table in (
+        ("LATENCY_PROFILES", output.LATENCY_PROFILES),
+        ("CODEC_PRESETS", quality.CODEC_PRESETS),
+        ("eq.PRESETS", eq.PRESETS),
+    ):
+        first = next(iter(table.values()))
+        check("%s 只有 label_key" % label, "label_key" in first, str(list(first)))
+        check("%s 没有 label 键" % label, "label" not in first, str(list(first)))
 
 
 def main():
@@ -574,7 +900,11 @@ def main():
                test_inflight_dedup, test_cache_failure_not_cached,
                test_keepalive_decoupled,
                test_a2dp_stale_state, test_unload_does_not_touch_system,
-               test_qam_has_high_frequency_settings):
+               test_qam_has_high_frequency_settings, test_qam_uses_inline_options, test_qam_scan_is_inline, test_qam_is_paginated,
+               test_no_feature_lost_after_full_page_removal,
+               test_filter_chain_not_treated_as_external_source,
+               test_video_section_sources_ignored,
+               test_preset_rpcs_return_label_key_not_label):
         fn()
     print()
     if FAILED:
