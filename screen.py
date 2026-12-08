@@ -776,8 +776,25 @@ fi
 # Gamescope 直接回 `wl_display.error: gamescope_private`，唤醒静默失败 ——
 # 而失败路径恰好是最需要它工作的场景。
 #
-# 复用已验证的实现，且它是纯标准库、无副作用，比手抄一份可靠得多。
-exec python3 - "$PLUGIN_DIR" <<'PY'
+# ⚠️ 插件目录**不能写死**（真机踩过）：看护脚本是在安装时生成的，
+# 如果那时插件还在临时目录（如 ~/bt-lab343/...），写死的路径在正式安装后
+# 就失效了，看护会 import 不到 gamescope 而静默失败。
+#
+# 现在按优先级在**运行时**找：
+#   1. 环境变量 BT_SPEAKER_PLUGIN_DIR（手动指定，便于调试）
+#   2. 正式安装位置 ~/homebrew/plugins/decky-bt-speaker
+#   3. 生成脚本时的目录（兜底，临时目录场景仍可用）
+PLUGIN_DIR_CANDIDATES="${BT_SPEAKER_PLUGIN_DIR:-} $HOME/homebrew/plugins/decky-bt-speaker {generated_dir}"
+FOUND=""
+for cand in $PLUGIN_DIR_CANDIDATES; do
+    if [ -f "$cand/gamescope.py" ]; then
+        FOUND="$cand"
+        break
+    fi
+done
+
+if [ -n "$FOUND" ]; then
+    exec python3 - "$FOUND" <<'PY'
 import sys
 
 sys.path.insert(0, sys.argv[1])
@@ -786,10 +803,11 @@ try:
     import gamescope
     gamescope.wake_panel()
 except Exception:
-    # 看护是最后一道保险，失败只能静默（写日志已在上层做过）
+    # 看护是最后一道保险，失败只能静默（日志已在上层做过）
     pass
 PY
-""".replace("$PLUGIN_DIR", _PLUGIN_DIR)
+fi
+""".replace("{generated_dir}", _PLUGIN_DIR)
 
 
 def heartbeat_path():

@@ -1600,6 +1600,38 @@ def test_panel_guard():
     check("看护调用 wake_panel", "wake_panel()" in script, "")
     check("看护不再内联 Wayland 消息构造",
           "struct.pack" not in script and "wl_registry" not in script, "")
+    # 插件目录必须**运行时解析**，不能写死 —— 看护脚本是在安装时生成的，
+    # 如果那时插件还在临时目录（如 ~/bt-lab343/...），写死的路径在正式
+    # 安装后就失效，看护会 import 不到 gamescope 而静默失败（真机踩过）。
+    check("看护优先用正式安装位置",
+          "homebrew/plugins/decky-bt-speaker" in script, "")
+    check("看护支持 BT_SPEAKER_PLUGIN_DIR 覆盖",
+          "BT_SPEAKER_PLUGIN_DIR" in script, "")
+    check("看护逐个候选检查 gamescope.py 存在",
+          'gamescope.py' in script and "FOUND" in script, "")
+    # 回归：脚本里不能残留 `{{` / `}}`。
+    #
+    # 真机踩过（v3.4.3）：那段用 `.replace()` 拼装，却沿用了 `.format()`
+    # 的双大括号转义写法，于是 shell 收到 `${{VAR:-}}` 并报
+    # `bad substitution`，看护直接 rc=1 退出 —— 又是在最需要它的路径上失败。
+    check("看护脚本没有残留双大括号",
+          "{{" not in script and "}}" not in script, "")
+    check("看护脚本没有未替换的占位符",
+          "{generated_dir}" not in script and "{script}" not in script, "")
+    # shell 语法自检：能过 `sh -n` 才算可执行
+    if os.name != "nt":
+        import subprocess
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False,
+                                         encoding="utf-8") as f:
+            f.write(script)
+            tmp = f.name
+        try:
+            p = subprocess.run(["sh", "-n", tmp], capture_output=True, text=True)
+            check("看护脚本 shell 语法正确",
+                  p.returncode == 0, (p.stderr or "").strip()[:200])
+        finally:
+            os.unlink(tmp)
 
     # ---- 3b. 心跳机制必须完整 ----
     check("screen 有 heartbeat_path", hasattr(screen, "heartbeat_path"))
