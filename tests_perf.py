@@ -888,6 +888,110 @@ def test_preset_rpcs_return_label_key_not_label():
         check("%s 没有 label 键" % label, "label" not in first, str(list(first)))
 
 
+
+def test_bluez_errors_are_translated():
+    """v3.8.4：BlueZ 错误码必须翻译成人话 + 处置动作。
+
+    真机截图里用户看到的是：
+
+        操作失败
+        connect failed: Failed to connect: org.bluez.Error.Failed br-connection-unknown
+
+    既没说发生了什么，也没说该做什么。而每种错误码其实都对应一个明确
+    动作。这个测试锁住三件事：
+
+      1. 常见 BlueZ reason 都能被识别（不能漏，漏了就退回机器话）
+      2. 认不出的错误**不硬编**（返回 None，前端显示原文）
+      3. 匹配有优先级：`br-connection-create-socket` 不能被更宽的
+         `br-connection-unknown` 之类抢走
+
+    第 3 点最容易写错 —— 如果按字典顺序匹配，短键会先命中。
+    """
+    import sys
+    sys.path.insert(0, ".")
+    import bterr
+
+    # 真机上实际出现过的错误（来自日志）
+    real = {
+        "connect failed: Failed to connect: org.bluez.Error.Failed br-connection-create-socket": "err.createSocket",
+        "connect failed: Failed to connect: org.bluez.Error.Failed br-connection-unknown": "err.unknown",
+        "a2dp_select_capabilities() Unable to select SEP": "err.sepFailed",
+        "a2dp-source profile connect failed: Device or resource busy": "err.audioBusy",
+        "Failure: No such entity": "err.noProfile",
+        "connect failed: org.bluez.Error.Failed br-connection-busy": "err.busy",
+        "connect failed: org.bluez.Error.Failed br-connection-timeout": "err.timeout",
+        "connect failed: org.bluez.Error.Failed br-connection-refused": "err.refused",
+        "connect failed: org.bluez.Error.Failed br-connection-not-supported": "err.notSupported",
+        "connect failed: org.bluez.Error.Failed br-connection-page-timeout": "err.pageTimeout",
+        "connect failed: org.bluez.Error.Failed br-connection-profile-unavailable": "err.profileUnavailable",
+        "connect failed: org.bluez.Error.Failed br-connection-adapter-not-powered": "err.adapterOff",
+    }
+    for text, want in real.items():
+        got = bterr.classify(text)
+        check("识别 %s" % want, got == want, "得到 %s" % got)
+
+    # 认不出的不能瞎猜
+    for text in ("something weird happened", "", None, "Python: KeyError"):
+        check("不误判 %r" % (text or "")[:24], bterr.classify(text) is None,
+              "得到 %s" % bterr.classify(text))
+
+    # 优先级：create-socket 比 unknown 长，必须命中前者
+    got = bterr.classify("br-connection-create-socket and also br-connection-unknown")
+    check("长 reason 优先匹配", got == "err.createSocket", "得到 %s" % got)
+
+    # 每个识别出的 key 都必须在 i18n 表里（中英都有）
+    import io as _io
+    import re as _re
+    i18n = _io.open("src/i18n.ts", encoding="utf-8").read()
+    for text in real:
+        key = bterr.classify(text)
+        count = i18n.count('"%s":' % key)
+        check("i18n 有 %s（中英各一）" % key, count == 2, "出现 %d 次" % count)
+
+
+
+def test_track_info_and_duration_are_separate_conditions():
+    """v3.8.8（真机确认）：曲目信息与时长是两个独立判断。
+
+    真机现象：播放页显示曲名「HACK」、歌手「末吉秀太」，
+    下面却写着「对端设备未提供曲目信息」—— 自相矛盾。
+
+    根因：前端把进度条和那句提示绑在同一个条件上：
+
+        {state.track && state.track.duration_ms > 0 ? <进度条/> : <未提供提示/>}
+
+    但 duration_ms 为 0 有两种完全不同的情况：
+
+      a) 对端真的没提供元数据   → 该显示「未提供曲目信息」
+      b) 对端给了曲名/歌手，但 Duration 是 0xFFFFFFFF 哨兵值
+         （表示「时长未知」）  → 曲目信息明明有，只是没有时长
+
+    真机撞到的是 b。这个测试锁住「拆成两层判断」这件事。
+    """
+    import io as _io
+
+    src = _io.open("src/views/Speaker.tsx", encoding="utf-8").read()
+
+    # 1. 必须有「有曲目信息但没时长」的独立分支
+    check("区分「有时长」与「有曲目无时长」",
+          'state.track.title || state.track.artist' in src, "")
+    check("无时长时显示 durationUnknown",
+          't("qam.durationUnknown")' in src, "")
+
+    # 2. 「未提供曲目信息」只能出现在最后的兜底分支
+    #    也就是说它前面必须已经有 title/artist 的判断
+    pos_noinfo = src.find('t("qam.noTrackInfo")')
+    pos_title = src.find('state.track.title || state.track.artist')
+    check("noTrackInfo 在 title 判断之后", pos_title > 0 and pos_noinfo > pos_title,
+          "noinfo=%d title=%d" % (pos_noinfo, pos_title))
+
+    # 3. 文案必须存在（中英各一）
+    i18n = _io.open("src/i18n.ts", encoding="utf-8").read()
+    check("i18n 有 durationUnknown（中英各一）",
+          i18n.count('"qam.durationUnknown":') == 2,
+          "出现 %d 次" % i18n.count('"qam.durationUnknown":'))
+
+
 def main():
     if not install_decky_stub():
         print("缺少 _decky_stub.py，无法导入 main")
@@ -904,7 +1008,9 @@ def main():
                test_no_feature_lost_after_full_page_removal,
                test_filter_chain_not_treated_as_external_source,
                test_video_section_sources_ignored,
-               test_preset_rpcs_return_label_key_not_label):
+               test_preset_rpcs_return_label_key_not_label,
+               test_bluez_errors_are_translated,
+               test_track_info_and_duration_are_separate_conditions):
         fn()
     print()
     if FAILED:

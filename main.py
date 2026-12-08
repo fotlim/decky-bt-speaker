@@ -123,6 +123,13 @@ except Exception:
     quality = None
     _QUALITY_IMPORT_ERR = traceback.format_exc()
 
+try:
+    import bterr  # type: ignore
+    _BTERR_IMPORT_ERR = None
+except Exception:
+    bterr = None
+    _BTERR_IMPORT_ERR = traceback.format_exc()
+
 DEFAULT_SETTINGS = {
     "auto_start": True,        # 插件加载时自动进入「可被发现」
     "discoverable": True,      # 期望的可被发现状态（用于保活）
@@ -140,6 +147,10 @@ DEFAULT_SETTINGS = {
 }
 
 _ERR = "__bt_error__"
+# 可读错误的 i18n key（前端 t() 取文案）与短标识（日志/判断用）。
+# 只在能识别错误类型时才出现，认不出就不带这两个字段。
+_ERR_KEY = "__bt_error_key__"
+_ERR_CODE = "__bt_error_code__"
 
 # 用户手动调音量后的「保护期」（秒）。
 # 这段时间内自动增益不干预，避免滑杆刚拖动就被拽回去。
@@ -189,7 +200,21 @@ def _setting_ok(key, value, default):
 
 
 def _safe(fn):
-    """RPC 兜底：把真实错误文本回传给前端（否则只有笼统的 Python Exception）。"""
+    """RPC 兜底：把真实错误文本回传给前端（否则只有笼统的 Python Exception）。
+
+    ⚠️ v3.8.4：现在额外回传 `_ERR_KEY`（i18n key）和 `_ERR_CODE`（短标识）。
+
+    为什么需要：真机上用户看到的是
+
+        操作失败
+        connect failed: Failed to connect: org.bluez.Error.Failed br-connection-unknown
+
+    这句话既没说发生了什么，也没说该做什么。而每种 BlueZ 错误码其实都
+    对应一个明确动作（忘记设备重配、等一下再试、换编码器预设……）。
+
+    分工：**后端只认码、给 key，文案全在前端 i18n 表**。
+    这样中文不会写进 Python，也不会和 i18n 表脱钩。
+    """
 
     @functools.wraps(fn)
     async def wrapper(self, *args, **kwargs):
@@ -199,13 +224,28 @@ def _safe(fn):
             return await fn(self, *args, **kwargs)
         except bt.BtError as e:
             self._log("RPC %s failed: %s" % (getattr(fn, "__name__", "?"), e))
-            return {_ERR: str(e)}
+            return _err_payload(str(e))
         except Exception as e:  # noqa: BLE001
             tb = traceback.format_exc()
             self._log("RPC %s raised: \n%s" % (getattr(fn, "__name__", "?"), tb))
-            return {_ERR: "%s: %s" % (type(e).__name__, e)}
+            return _err_payload("%s: %s" % (type(e).__name__, e))
 
     return wrapper
+
+
+def _err_payload(text):
+    """把错误文本包成前端可用的 dict，附带可读的 i18n key。"""
+    payload = {_ERR: text}
+    if bterr is not None:
+        try:
+            code, key = bterr.hint_for(text)
+            if key:
+                payload[_ERR_KEY] = key
+                payload[_ERR_CODE] = code
+        except Exception:  # noqa: BLE001
+            # 翻译失败绝不能影响错误本身的回传
+            pass
+    return payload
 
 
 class Plugin:
@@ -903,6 +943,23 @@ class Plugin:
 
         供 `status()` 并发调用。这四项来自同一次 `wpctl status`，
         所以必须放在同一个任务里 —— 拆开反而会让共享缓存命中不了。
+
+        ⚠️⚠️ 血泪教训（v3.8.5，真机确认「能出声但界面说没在播」）
+        ------------------------------------------------------
+        原来这里用 `nodes.find_bt_input(status_text)` 找蓝牙输入节点，
+        而它读的是 `wpctl status` 的文本。但：
+
+            `wpctl status` 的 Sources 分节里**不显示 bluez_input 节点**！
+            它只列出真实声卡源（内置麦克风等）。bluez_input 是 PipeWire
+            在 A2DP transport 启动时创建的虚拟 source，只在 `pw-dump`
+            的 `node.name` 里可见。
+
+        后果：电脑连着、歌在放、Deck 正常出声，但界面上
+        「正在播放」一直是空的，`live` 永远是 None。
+        这也让前端永远按 IDLE 间隔轮询，音量归一化从未生效。
+
+        `a2dp.py` 早就改用 `pw-dump` 了（`has_input_node`），这里漏改。
+        现在统一：**优先用 pw-dump 找 bluez_input，失败才退回文本匹配**。
         """
         vol = {"volume": 0.0, "muted": False}
         sink = ""
@@ -912,26 +969,24 @@ class Plugin:
             vol = await self.wp.get_volume()
             status_text = await self.wp.status_text()
             sink = bt.Wp.parse_default_sink(status_text)
-            # 「谁在放歌」：找出蓝牙输入节点并单独读它的音量
-            if nodes is not None:
-                src = nodes.find_bt_input(status_text)
-                if src is not None:
-                    detail = {"volume": src.get("volume"), "muted": False}
-                    try:
-                        detail = await self.wp.get_volume_of(src["id"])
-                    except Exception:
-                        pass
-                    live = {
-                        "id": src["id"],
-                        "name": src["name"],
-                        "volume": detail["volume"],
-                        "muted": detail["muted"],
-                    }
-                    # 自动增益：外部源偏轻就拉满（默认关闭，一次性）
-                    await self._apply_auto_gain(src["id"], detail["volume"])
-                    # 音量归一化：观察是否发生大幅跳变
-                    if self.norm is not None:
-                        live["norm"] = self.norm.observe(detail["volume"])
+            src = await self._find_bt_source(status_text)
+            if src is not None:
+                detail = {"volume": src.get("volume"), "muted": False}
+                try:
+                    detail = await self.wp.get_volume_of(src["id"])
+                except Exception:
+                    pass
+                live = {
+                    "id": src["id"],
+                    "name": src["name"],
+                    "volume": detail["volume"],
+                    "muted": detail["muted"],
+                }
+                # 自动增益：外部源偏轻就拉满（默认关闭，一次性）
+                await self._apply_auto_gain(src["id"], detail["volume"])
+                # 音量归一化：观察是否发生大幅跳变
+                if self.norm is not None:
+                    live["norm"] = self.norm.observe(detail["volume"])
         except Exception as e:  # noqa: BLE001
             self._log("Failed to read the volume: %s" % e)
         return vol, sink, live, status_text
@@ -945,6 +1000,60 @@ class Plugin:
         except Exception as e:  # noqa: BLE001
             self._log("Failed to read the device list: %s" % e)
         return connected, paired
+
+    async def _find_bt_source(self, status_text):
+        """找出蓝牙输入节点（谁在往 Deck 推音频），返回 {id, name, volume} 或 None。
+
+        两条路径，**优先 pw-dump**：
+
+          1. `pw-dump` 的 `node.name = bluez_input.<MAC>` —— 权威来源。
+             A2DP transport 一启动就会有这个节点，和 `a2dp.has_input_node`
+             用的是同一份数据，判定口径统一。
+
+          2. 退回 `wpctl status` 的文本匹配（`nodes.find_bt_input`）——
+             老版本 PipeWire 或 pw-dump 不可用时兜底。
+
+        ⚠️ 为什么不只用 2：`wpctl status` 的 Sources 里根本不列 bluez_input，
+           它只显示真实声卡源。所以 2 在绝大多数机器上**永远返回 None**，
+           这就是「能出声但界面说没在播」的根因（v3.8.5）。
+
+        ⚠️ 关于多设备：一个 Deck 同时只会有**一个** A2DP sink 流
+           （AVDTP 限制，见 output.py 的说明），所以取第一个
+           `bluez_input` 节点就是当前在推流的那台设备，不需要 MAC 匹配。
+           这也让这个函数不必依赖已连接设备列表 —— 它可以和
+           `_read_devices()` 真正并行。
+        """
+        # ---- 路径 1：pw-dump（权威）----
+        if a2dp is not None:
+            try:
+                states = await a2dp.read_node_states()
+                for st in (states or []):
+                    name = st.get("name") or ""
+                    if "bluez_input" not in name.lower():
+                        continue
+                    node_id = st.get("id")
+                    if not node_id:
+                        continue
+                    detail = {"volume": None, "muted": False}
+                    try:
+                        detail = await self.wp.get_volume_of(node_id)
+                    except Exception:
+                        pass
+                    return {
+                        "id": node_id,
+                        "name": name,
+                        "volume": detail.get("volume"),
+                    }
+            except Exception as e:  # noqa: BLE001
+                self._log("Failed to read node states for live detection: %s" % e)
+
+        # ---- 路径 2：wpctl status 文本（兜底）----
+        if nodes is not None:
+            try:
+                return nodes.find_bt_input(status_text)
+            except Exception:
+                return None
+        return None
 
     async def _read_codec(self):
         """读当前编码器 profile。供 `status()` 并发调用。"""

@@ -34,10 +34,22 @@ import {
  *
  * 统一走这个函数，既能拿到消息，又保持 unknown 的类型安全。
  */
+/**
+ * 从异常里取出**给用户看**的文案。
+ *
+ * ⚠️ v3.8.4：优先用后端翻译好的 `hint`（人话 + 该怎么做），
+ * 只有认不出错误类型时才退回原始文本。
+ *
+ * 原始文本仍然有用（排查时要看 BlueZ 的 reason），所以 `BtError.raw`
+ * 保留着 —— 只是不该出现在 toast 里。
+ */
 export function errMsg(e: unknown): string {
   if (e == null) return "unknown error";
   if (typeof e === "string") return e;
-  if (e instanceof Error) return e.message;
+  if (e instanceof Error) {
+    // BtError 的 message 已经是 hint（构造时设的），直接用
+    return e.message;
+  }
   if (typeof e === "object") {
     const m = (e as { message?: unknown }).message;
     if (typeof m === "string") return m;
@@ -48,6 +60,21 @@ export function errMsg(e: unknown): string {
     }
   }
   return String(e);
+}
+
+/**
+ * 取出错误的**技术细节**（原始 BlueZ 文本），给「诊断」类界面用。
+ *
+ * 和 `errMsg` 的分工：`errMsg` 面向普通用户，`errRaw` 面向排查。
+ * 两者分开是因为把 `org.bluez.Error.Failed br-connection-unknown`
+ * 糊到用户脸上毫无意义，但排查时又离不开它。
+ */
+export function errRaw(e: unknown): string {
+  if (e && typeof e === "object" && "raw" in e) {
+    const raw = (e as { raw?: unknown }).raw;
+    if (typeof raw === "string") return raw;
+  }
+  return errMsg(e);
 }
 // ---------------------------------------------------------------------------
 // 按钮

@@ -1,11 +1,53 @@
 import { call as deckyCall } from "@decky/api";
 import type { SpeakerStatus, DiagnoseInfo, InhibitInfo } from "./types";
+import { t } from "./i18n";
+
+/**
+ * 后端返回的结构化错误。
+ *
+ * ⚠️ v3.8.4：除了原始文本，后端现在还会带 `__bt_error_key__`（i18n key）。
+ *
+ * 为什么要这样：真机上用户看到的是
+ *
+ *     操作失败
+ *     connect failed: Failed to connect: org.bluez.Error.Failed br-connection-unknown
+ *
+ * 既不知道发生了什么，也不知道该做什么。而每种 BlueZ 错误码其实都对应
+ * 一个明确动作（忘记设备重配、等一下再试、换编码器预设……）。
+ *
+ * `hint` 是翻译后的人话，`raw` 保留原文供排查。
+ */
+export class BtError extends Error {
+  /** 翻译后的人话提示；认不出错误类型时为 undefined */
+  hint?: string;
+  /** 短标识，例如 "createSocket" */
+  code?: string;
+  /** 后端原始错误文本 */
+  raw: string;
+
+  constructor(raw: string, hint?: string, code?: string) {
+    super(hint || raw);
+    this.name = "BtError";
+    this.raw = raw;
+    this.hint = hint;
+    this.code = code;
+  }
+}
 
 /** 包一层 call：后端出错时返回 {__bt_error__}，这里转成可读 Error 抛出 */
 async function call<Args extends any[] = [], Return = any>(route: string, ...args: Args): Promise<Return> {
   const r: any = await deckyCall<Args, Return>(route, ...args);
   if (r && typeof r === "object" && "__bt_error__" in r) {
-    throw new Error(String(r["__bt_error__"]));
+    const raw = String(r["__bt_error__"]);
+    const key = r["__bt_error_key__"];
+    const code = r["__bt_error_code__"];
+    let hint: string | undefined;
+    if (typeof key === "string" && key) {
+      const translated = t(key);
+      // t() 在 key 缺失时会原样返回 key —— 那样不如显示原文
+      if (translated && translated !== key) hint = translated;
+    }
+    throw new BtError(raw, hint, typeof code === "string" ? code : undefined);
   }
   return r as Return;
 }

@@ -54,6 +54,7 @@ INCLUDE_FILES = [
     "metadata.py",
     "wifi.py",
     "quality.py",
+    "bterr.py",
     "dist/index.js",
     "README.md",
     "CHANGELOG.md",

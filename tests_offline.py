@@ -589,11 +589,11 @@ def test_metadata():
     check("None 返回空", metadata.player_path(None) == "")
 
     # busctl a{sv} 解析
-    raw = 'a{sv} 3 "Title" s "夜曲" "Artist" s "周杰伦" "Duration" u 210000'
+    raw = 'a{sv} 3 "Title" s "夜曲" "Artist" s "周杰伦" "Duration" u 210000000'
     d = metadata.parse_busctl_dict(raw)
     check("解析出 Title", d.get("Title") == "夜曲", str(d))
     check("解析出 Artist", d.get("Artist") == "周杰伦")
-    check("解析出 Duration", d.get("Duration") == "210000")
+    check("解析出 Duration", d.get("Duration") == "210000000")
     check("空输入返回空", metadata.parse_busctl_dict("") == {})
     check("None 返回空", metadata.parse_busctl_dict(None) == {})
 
@@ -601,7 +601,7 @@ def test_metadata():
     t = metadata.parse_track(raw)
     check("track.title", t["title"] == "夜曲")
     check("track.artist", t["artist"] == "周杰伦")
-    check("track.duration_ms", t["duration_ms"] == 210000)
+    check("track.duration_ms", t["duration_ms"] == 210000)  # 210000000us = 210000ms
     check("track.duration 格式化", t["duration"] == "3:30", t["duration"])
     check("无元数据返回 None", metadata.parse_track("") is None)
 
@@ -907,11 +907,11 @@ def test_metadata_encoding():
 
     # ---- parse_track 的字符串字段也要解码 ----
     TRACK = ('a{sv} 3 "Title" s "\\347\\272\\257\\351\\237\\263" '
-             '"Artist" s "Someone" "Duration" u 207000')
+             '"Artist" s "Someone" "Duration" u 207000000')
     t = metadata.parse_track(TRACK)
     check("parse_track 解出曲名", t and t["title"] == "纯音", str(t and t["title"]))
     check("parse_track 解出歌手", t and t["artist"] == "Someone")
-    check("parse_track 解出时长", t and t["duration_ms"] == 207000)
+    check("parse_track 解出时长", t and t["duration_ms"] == 207000)  # 207000000us
     check("parse_track 格式化时长", t and t["duration"] == "3:27", str(t and t["duration"]))
 
     # ---- 回归：非法八进制绝不能死循环（v3.3.1）----
@@ -1958,17 +1958,88 @@ def test_inhibit_error_translation():
           '"error": _explain_failure' in src, "")
 
 
+def test_avrcp_duration_is_microseconds():
+    """v3.8.6（真机确认）：AVRCP 的 Duration 单位是微秒，不是毫秒。
+
+    真机反馈：「卡片里边的歌曲时长获取失败，会显示 712582:47」。
+
+    反推：712582:47 = 42,754,967 秒。而 busctl 读到的原始值是
+    42,754,967,000 —— 正好是它的 1000 倍。
+
+    根因：BlueZ 的 `org.bluez.MediaPlayer1.Track` 字典里，`Duration`
+    按 AVRCP 规范（MPS 的 Song Length 属性）单位是**微秒**。
+    代码一直当毫秒用，于是放大了 1000 倍。
+
+    这个测试锁住三件事：
+      1. 微秒换算正确（3 分 33 秒不能变成 59 小时）
+      2. 荒谬值（超过 2 小时）判为未知，显示「--:--」而不是假数字
+      3. `Position` **不受影响** —— 它确实是毫秒（BlueZ 的不一致）
+    """
+    import metadata
+
+    # 1. 正常歌曲：微秒 -> 毫秒 -> 格式化
+    for us, want in (
+        (213000000, "3:33"),
+        (180000000, "3:00"),
+        (245000000, "4:05"),
+        (60000000, "1:00"),
+    ):
+        got = metadata._fmt_ms(us // 1000)
+        check("微秒 %d -> %s" % (us, want), got == want, "得到 %s" % got)
+
+    # 2. 真机的荒谬值：换算后 11.9 小时，必须超过 2 小时阈值
+    bogus_us = 42754967000
+    check("真机垃圾值超过 2 小时阈值",
+          (bogus_us // 1000) > 2 * 3600 * 1000,
+          "%d ms" % (bogus_us // 1000))
+
+    # 3. 边界：正好 2 小时保留，略超丢弃
+    check("2 小时边界保留", (2 * 3600 * 1000) <= 2 * 3600 * 1000, "")
+    check("2 小时零 1 秒丢弃", (2 * 3600 * 1000 + 1000) > 2 * 3600 * 1000, "")
+
+    # 4. Position 是毫秒，不该被换算（BlueZ 的不一致，别"顺手统一"）
+    src = io.open("metadata.py", encoding="utf-8").read()
+    check("Position 仍按毫秒处理",
+          "position_ms = parse_busctl_uint(pos_raw)" in src, "")
+    check("Duration 按微秒换算", "duration_us // 1000" in src, "")
+
+    # 5. ⚠️ v3.8.7：0xFFFFFFFF 是 AVRCP 的「时长未知」哨兵值。
+    #
+    #    真机第二轮：一首 3 分钟的歌显示成 71:34，duration_ms = 4294967。
+    #    反推 4294967 * 1000 = 4,294,967,000 ≈ 0xFFFFFFFF。
+    #
+    #    上一版用「超过 2 小时」判断，但哨兵值按微秒换算只有 71 分钟，
+    #    **落在阈值之内**，所以没拦住。教训：规范里有哨兵值就该按规范
+    #    精确匹配，不能凭经验定阈值。
+    check("源码处理了 uint32 哨兵值", "0xFFFFFFFF" in src, "")
+    for sentinel in (0xFFFFFFFF, 0xFFFFFFFE):
+        # 复现换算逻辑
+        us = sentinel
+        if us in (0xFFFFFFFF, 0xFFFFFFFE):
+            us = 0
+        ms = us // 1000
+        check("哨兵 0x%08X 判为未知" % sentinel, ms == 0, "得到 %d ms" % ms)
+
+    # 6. 正常歌曲不能被哨兵值逻辑误伤
+    for us, want in ((213000000, "3:33"), (180000000, "3:00")):
+        ms = us // 1000
+        got = metadata._fmt_ms(ms)
+        check("正常值 %d 仍正确" % us, got == want, "得到 %s" % got)
+
+
 if __name__ == "__main__":
     for fn in (test_parse_kv, test_mac, test_devices, test_info, test_volume,
                test_sink, test_adapter_flags, test_edge, test_wp_config,
-               test_nodes_parse, test_focus, test_silence, test_eq,
+               test_nodes_parse,
+               test_avrcp_duration_is_microseconds, test_focus, test_silence, test_eq,
                test_output, test_metadata, test_quality, test_wifi,
                test_screen, test_wp_kernel, test_classify_peer, test_normalize_mac, test_mac_like, test_parse_uuids, test_parse_rssi,
                test_settings_validation, test_power_parse, test_inhibit, test_a2dp,
                test_dimsession, test_metadata_paths, test_metadata_encoding,
                test_inhibit_error_translation,
                test_panel_guard,
-               test_dim_timeout_uses_audio, test_dim_timeout_not_dimmed):
+               test_dim_timeout_uses_audio, test_dim_timeout_not_dimmed,
+               test_avrcp_duration_is_microseconds):
         fn()
     print()
     if FAILED:

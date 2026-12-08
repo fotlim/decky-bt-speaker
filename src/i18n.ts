@@ -23,6 +23,21 @@ type Dict = Record<string, string>;
 
 const EN: Dict = {
   // 通用
+  // v3.8.4：BlueZ / A2DP 错误翻译。原则：一条错误只给一个主行动。
+  "err.createSocket": "The phone refused the audio connection. On the phone, forget this Deck in Bluetooth settings, then pair it again.",
+  "err.unknown": "The connection was dropped by the other device. Check that the phone has this Deck selected as its media audio output.",
+  "err.notSupported": "The phone does not support the audio profile this Deck offers. Try the Stable preset under Audio.",
+  "err.busy": "The other device is busy. Wait a few seconds and try again.",
+  "err.timeout": "The connection timed out. Move the phone closer and make sure it is not connected to another speaker.",
+  "err.refused": "The phone actively refused the connection. Forget this Deck on the phone, then pair it again.",
+  "err.alreadyConnected": "Already connected.",
+  "err.pageTimeout": "The phone did not respond. It may be out of range or in deep sleep.",
+  "err.profileUnavailable": "The phone offers no audio profile this Deck can use. Forget this Deck on the phone, then pair it again.",
+  "err.adapterOff": "Bluetooth is off. Turn it on first.",
+  "err.sepFailed": "The phone and this Deck could not agree on a codec. Try the Stable preset under Audio.",
+  "err.audioBusy": "The audio server is still shutting down the previous connection. Wait a few seconds and try again.",
+  "err.noProfile": "The audio card has no usable profile right now. Disconnect and reconnect the device.",
+
   "common.ok": "OK",
   "common.cancel": "Cancel",
 
@@ -66,6 +81,7 @@ const EN: Dict = {
   "qam.rfkillSoft": "Bluetooth is blocked by the radio switch. This is the most common reason it won't turn on.",
   "qam.playing": "Now playing: {name}",
   "qam.externalSource": "External source",
+  "qam.durationUnknown": "Duration unknown",
   "qam.noTrackInfo": "No track info from the source device",
   "qam.disconnect": "Disconnect",
   "qam.volume": "Volume",
@@ -268,6 +284,21 @@ const EN: Dict = {
 };
 
 const ZH: Dict = {
+  // v3.8.4：BlueZ / A2DP 错误翻译。原则：一条错误只给一个主行动。
+  "err.createSocket": "手机拒绝了音频连接。请先在手机的蓝牙设置里「忘记」这台 Deck，再重新配对。",
+  "err.unknown": "连接被对端中断。请确认手机已把本机设为媒体音频输出。",
+  "err.notSupported": "手机不支持本机提供的音频协议。试试「音质」页的「稳定优先」。",
+  "err.busy": "对端正忙，等几秒再试。",
+  "err.timeout": "连接超时。把手机靠近一些，并确认它没有连着别的音箱。",
+  "err.refused": "手机主动拒绝了连接。请先在手机上「忘记」这台 Deck，再重新配对。",
+  "err.alreadyConnected": "已经连接。",
+  "err.pageTimeout": "手机没有响应。可能超出范围或处于深度休眠。",
+  "err.profileUnavailable": "手机没有本机可用的音频协议。请先在手机上「忘记」这台 Deck，再重新配对。",
+  "err.adapterOff": "蓝牙未开启，请先打开蓝牙。",
+  "err.sepFailed": "手机和本机无法就编码格式达成一致。试试「音质」页的「稳定优先」。",
+  "err.audioBusy": "音频服务还在关闭上一个连接，等几秒再试。",
+  "err.noProfile": "音频卡片当前没有可用 profile，断开后重连试试。",
+
   "common.ok": "确定",
   "common.cancel": "取消",
 
@@ -309,6 +340,7 @@ const ZH: Dict = {
   "qam.rfkillSoft": "蓝牙被射频开关阻挡了（Soft blocked），这是打不开蓝牙最常见的原因。",
   "qam.playing": "正在播放：{name}",
   "qam.externalSource": "外部音源",
+  "qam.durationUnknown": "时长未知",
   "qam.noTrackInfo": "对端设备未提供曲目信息",
   "qam.disconnect": "断开",
   "qam.volume": "音量",

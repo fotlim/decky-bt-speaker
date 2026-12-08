@@ -427,7 +427,23 @@ function QamPlay({
             </Pill>
           </div>
 
-          {/* 进度条 + 时间（有元数据才显示） */}
+          {/* 进度条 + 时间。
+              ⚠️ v3.8.8（真机确认）：这里的条件原来把**进度条**和
+              「对端设备未提供曲目信息」的提示绑在一起：
+
+                  {state.track && state.track.duration_ms > 0 ? <进度条/> : <未提供提示/>}
+
+              但 duration_ms 为 0 有两种完全不同的情况：
+                a) 对端真的没提供元数据 → 该显示「未提供曲目信息」
+                b) 对端提供了曲名/歌手，但 Duration 是 0xFFFFFFFF 哨兵值
+                   （表示「时长未知」）→ 曲目信息明明有，只是没有时长
+
+              真机上就撞到了 b：曲名「HACK」、歌手「末吉秀太」都正常显示，
+              下面却写着「对端设备未提供曲目信息」—— 自相矛盾。
+
+              现在拆成两层判断：
+                - 有没有曲目信息 → 看 title（或 artist）
+                - 能不能画进度条 → 看 duration_ms */}
           {state.track && state.track.duration_ms > 0 ? (
             <div>
               <div style={{
@@ -451,6 +467,17 @@ function QamPlay({
                 <span>{fmtMs(smoothPos)}</span>
                 <span>{state.track.duration}</span>
               </div>
+            </div>
+          ) : (state.track && (state.track.title || state.track.artist)) ? (
+            // 有曲目信息、只是没时长：显示已播时长 + 「时长未知」，
+            // 不要谎报「未提供曲目信息」
+            <div style={{
+              display: "flex", justifyContent: "space-between",
+              fontSize: FONT.caption, color: COLORS.dim,
+              fontVariantNumeric: "tabular-nums",
+            }}>
+              <span>{fmtMs(smoothPos)}</span>
+              <span>{t("qam.durationUnknown")}</span>
             </div>
           ) : (
             <div style={{ fontSize: FONT.caption, color: COLORS.dim }}>

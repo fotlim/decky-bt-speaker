@@ -5,7 +5,7 @@
 > **Turn your Steam Deck into a *usable* Bluetooth speaker and audio hub.**
 > Phones, tablets and PCs connect and play music straight out of the Deck's surprisingly good stereo speakers.
 
-[![Version](https://img.shields.io/badge/version-3.8.3-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.8.8-blue.svg)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![SteamOS](https://img.shields.io/badge/SteamOS-3.7%2B-1a9fff.svg)](https://store.steampowered.com/steamos)
 
@@ -454,7 +454,7 @@ python pack.py          # package the zip
 
 ## Version history
 
-See [CHANGELOG.md](CHANGELOG.md). Current **v3.8.3**.
+See [CHANGELOG.md](CHANGELOG.md). Current **v3.8.8**.
 
 | Version | Contents |
 |---|---|
@@ -520,6 +520,11 @@ See [CHANGELOG.md](CHANGELOG.md). Current **v3.8.3**.
 | 3.5.0 | **QAM first: the three settings people actually change no longer need a full-page detour** — codec preset, latency profile and auto-disconnect-after-silence moved into the QAM panel as native dropdowns and a debounced slider. The full page stays as the advanced console for scanning/pairing, AutoEQ import, diagnostics and logs, all of which need the width. Also added a one-tap "copy diagnostic report" in QAM, so reporting a problem no longer requires leaving the game |
 | 3.6.0 | **The QAM panel is paginated** — five tabs by intent (Play / Connect / Audio / Power / More) instead of one list that only grows. Playback, volume and gain on Play; discoverability, connected devices and A2DP negotiation on Connect; codec, latency and equalizer on Audio; screen-off and silence timeout on Power; one-time switches plus the diagnostics entry on More. Status pills and the version line stay visible on every tab. The tab bar is hand-written because `Tabs` from `@decky/ui` is built for the full page and four English labels overflow 415 px; it splits the width evenly so the bar does not shift when switching. The active tab is deliberately not persisted — QAM always opens on Play |
 | 3.7.0 | **Two QAM navigation bugs fixed, and a SteamOS-native visual pass** — choosing a codec or latency used to close the whole plugin panel (the native popup menu hands focus back and Steam falls back to dismissing the sidebar), so those are now inline option rows with no popup at all; scanning and pairing now happen inside the QAM panel instead of jumping to the full page; opening the full page closes the sidebar first so Back returns to the plugin rather than the main menu. Visually: 18 px pill corners became 3–4 px near-square ones, translucent white surfaces became opaque dark steps, the accent moved to Steam's blue, and both tab bars became text + a bottom indicator line |
+| 3.8.8 | **Track info and duration are separate questions** — the Play tab showed the title and artist while claiming underneath that the source device sent no track info, because the progress bar and that message shared one condition. A zero duration can mean "no metadata" or "metadata but no length" (AVRCP reports `0xFFFFFFFF` for unknown), and the two are now told apart |
+| 3.8.7 | **`0xFFFFFFFF` is AVRCP's "duration unknown" sentinel** — a three-minute track showed as 71:34 because the sentinel, read as microseconds, lands at 4,294 seconds, which slipped under the previous two-hour sanity threshold. Sentinel values are now matched exactly as the spec defines them instead of being inferred from a guessed bound |
+| 3.8.6 | **AVRCP reports duration in microseconds, not milliseconds** — the value was 1000× too large, so a track displayed as 712582:47. Position really is in milliseconds, which is a BlueZ inconsistency, and a test now pins that difference down |
+| 3.8.5 | **"Audio plays but the panel says nothing is playing"** — live detection read `wpctl status`, whose Sources section never lists the `bluez_input` node; that node only exists in `pw-dump`. The panel's now-playing row stayed empty, the frontend polled at the slow interval, and volume normalisation never ran. Detection now uses `pw-dump`, the same source `a2dp.has_input_node` already used |
+| 3.8.4 | **BlueZ errors are translated into an action** — instead of `org.bluez.Error.Failed br-connection-unknown`, the toast now says what happened and what to do about it (forget the Deck on the phone and re-pair, wait a few seconds, switch to the Stable codec preset…). Twelve common codes are covered; unrecognised ones still show the raw text rather than a guessed instruction |
 | 3.8.3 | **Three preset RPCs raised `KeyError: 'label'`** — switching the latency profile, codec or equalizer did take effect, but the RPC returned an error, so the UI popped a failure toast and people retried thinking it had not applied. The backend read `PRESETS[key]["label"]` while those tables only carry `label_key` (an i18n key). They now return the key and let the frontend translate it |
 | 3.8.2 | **The Video section of `wpctl status` was parsed as audio devices** — Video has its own `Sources:` list containing gamescope (`Video/Source`), and the parser only split on the second-level heading, so gamescope landed in the audio sources and was treated as an external player: the Play tab claimed something was playing, the auto-gain loop retried setting its volume every 2 s and flooded the log, and the frontend polled at 2 s forever. Now only nodes inside the Audio block are collected, with a fallback for older `wpctl` output that has no top-level blocks |
 | 3.8.1 | **Four bugs found by real-device screenshots** — the plugin's own equalizer node (`filter-chain-capture`) was being mistaken for an external source, so the Play tab claimed something was playing with no phone connected (and the frontend polled at 2 s forever); Bluetooth earbuds showed a laptop icon because only `phone` was recognised in BlueZ's `Icon`; the Power tab printed its heading twice; and the Audio tab was so tall that the latency section fell off-screen, now only the selected option shows its description |
@@ -551,7 +556,7 @@ MIT © 大肥鱼 (BigFatFish)
 > **把 Steam Deck 变成一台「好用的」蓝牙音箱与音频中枢。**
 > 手机、平板、电脑连上来就能放歌，声音从 Deck 那对素质不错的双喇叭出来。
 
-[![Version](https://img.shields.io/badge/version-3.8.3-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.8.8-blue.svg)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![SteamOS](https://img.shields.io/badge/SteamOS-3.7%2B-1a9fff.svg)](https://store.steampowered.com/steamos)
 
@@ -991,7 +996,7 @@ python pack.py          # 打包 zip
 
 ## 版本历史
 
-见 [CHANGELOG.md](CHANGELOG.md)。当前 **v3.8.3**。
+见 [CHANGELOG.md](CHANGELOG.md)。当前 **v3.8.8**。
 
 | 版本 | 内容 |
 |---|---|
@@ -1057,6 +1062,11 @@ python pack.py          # 打包 zip
 | 3.5.0 | **QAM 优先：三个真正常改的设置不用再跳全屏页** —— 编码器、延迟档位、静音断开搬进 QAM 面板，用原生下拉和防抖滑杆。全屏页保留为高级控制台（扫描配对、AutoEQ 导入、诊断、日志都需要宽度）。另在 QAM 加了「一键复制诊断报告」，报问题时不用离开游戏 |
 | 3.6.0 | **QAM 面板分页** —— 按使用意图分成 5 页（播放 / 连接 / 音质 / 电源 / 更多），不再是一条只会越堆越长的列表。播放页放曲目卡片、音量、增益；连接页放可发现、已连接设备、A2DP 协商；音质页放编码器、延迟、均衡器；电源页放息屏与静音断开；更多页放一次性开关和诊断入口。状态徽章和版本号在每页都可见。分页条是手写的，因为 `@decky/ui` 的 `Tabs` 是为全屏页设计的、4 个英文标签在 415px 里会溢出；均分宽度保证切换时整条不跳动。当前页刻意不持久化 —— 每次打开 QAM 都从播放页开始 |
 | 3.7.0 | **修两个 QAM 导航 bug，并按 SteamOS 语言重做视觉** —— 选编码器/延迟会关掉整个插件面板（原生弹出菜单交还焦点失败时，Steam 兜底收起侧栏），改成无弹出菜单的内联选项行；扫描配对从「跳全屏页」改为在 QAM 内完成；打开全屏页先收起侧栏，返回时回到插件而不是主菜单。视觉上：18px 胶囊圆角改为 3~4px 近方角，半透明白底改为不透明深色阶，强调色改用 Steam 的蓝，两处 Tab 条都改成「文字 + 底部指示线」 |
+| 3.8.8 | **曲目信息和时长是两个独立判断** —— 播放页显示曲名歌手，下面却写「对端设备未提供曲目信息」，因为进度条和那句提示共用一个条件。时长为 0 有两种含义：「没有元数据」和「有元数据但没有时长」（AVRCP 用 `0xFFFFFFFF` 表示未知），现在分开了 |
+| 3.8.7 | **`0xFFFFFFFF` 是 AVRCP 的「时长未知」哨兵值** —— 一首 3 分钟的歌显示成 71:34，因为哨兵值按微秒换算后是 4294 秒，正好落在上一版「超过 2 小时」的阈值之内。现在按规范精确匹配哨兵值，不再靠经验阈值猜 |
+| 3.8.6 | **AVRCP 的时长单位是微秒，不是毫秒** —— 数值放大了 1000 倍，所以显示成 712582:47。而 `Position` 确实是毫秒（BlueZ 的不一致），测试里专门锁住了这个差异 |
+| 3.8.5 | **「能出声但界面说没在播放」** —— live 检测读的是 `wpctl status`，而它的 Sources 分节从不列 `bluez_input` 节点，那个节点只在 `pw-dump` 里。结果「正在播放」一直是空的、前端按慢间隔轮询、音量归一化从未生效。现在改用 `pw-dump`，和 `a2dp.has_input_node` 同一个数据源 |
+| 3.8.4 | **BlueZ 错误码翻译成人话和处置动作** —— 不再是 `org.bluez.Error.Failed br-connection-unknown`，而是告诉用户发生了什么、该怎么做（在手机上忘记这台 Deck 再重配、等几秒再试、切到稳定优先……）。覆盖 12 种常见错误；认不出的仍然显示原文，而不是给一个猜的指引 |
 | 3.8.3 | **三个预设 RPC 抛 `KeyError: 'label'`** —— 切换延迟档位、编码器、均衡器其实都生效了，但 RPC 返回错误，前端弹「失败」提示，用户以为没切成而反复点。后端读的是 `PRESETS[key]["label"]`，而这些表里只有 `label_key`（i18n key）。现在回传 key 让前端翻译 |
 | 3.8.2 | **`wpctl status` 的 Video 区块被当成音频设备** —— Video 下也有 `Sources:`，里面是 gamescope（`Video/Source`），而解析器只按二级标题切分，于是 gamescope 进了音频 sources 被当成外部音源：播放页显示虚假「正在播放」，自动增益每 2 秒重试改它的音量导致日志刷屏，前端还永远按 2 秒高频轮询。现在只收集 Audio 区块内的节点，并对没有顶层区块的老版 `wpctl` 输出做了兼容 |
 | 3.8.1 | **真机截图暴露的 4 个 bug** —— 插件自己的均衡器节点（`filter-chain-capture`）被误判成外部音源，导致没连手机却显示「正在播放」（前端还因此永远按 2 秒高频轮询）；蓝牙耳机显示成笔记本图标，因为只认 BlueZ `Icon` 里的 `phone`；电源页标题重复打印两遍；音质页太高把延迟档位挤出屏幕，现在只有选中项显示描述 |
