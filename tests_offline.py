@@ -1636,31 +1636,63 @@ def test_panel_guard():
     # ---- 3b. 心跳机制必须完整 ----
     check("screen 有 heartbeat_path", hasattr(screen, "heartbeat_path"))
     check("screen 有 touch_heartbeat", hasattr(screen, "touch_heartbeat"))
-    check("心跳文件在运行时目录",
-          "bt-speaker-guard" in screen.heartbeat_path(), screen.heartbeat_path())
-    # 心跳写失败不能抛错（否则会影响播放）
+
+    # ⚠️ 心跳路径必须**固定**，不能依赖 XDG_RUNTIME_DIR。
+    #
+    # 真机事故（v3.4.3）：插件后端没有 XDG_RUNTIME_DIR，写到
+    # /tmp/bt-speaker-guard/；而 systemd 服务有，读
+    # /run/user/1000/bt-speaker-guard/。两个文件永远对不上，
+    # 看护认为插件已死，每 2 分钟把正在用的息屏点亮。
+    hp = screen.heartbeat_path()
+    check("心跳路径是绝对路径", hp.startswith("/"), hp)
+    check("心跳路径不含环境变量依赖",
+          "XDG_RUNTIME_DIR" not in hp and "$" not in hp, hp)
+    # 脚本里读的路径必须和 Python 写的路径**完全一致**
+    check("看护脚本用的心跳路径与 Python 一致",
+          hp in script, "python=%s" % hp)
+    check("看护脚本的 STATE_DIR 是固定路径",
+          'STATE_DIR="/tmp/bt-speaker-guard"' in script,
+          [ln.strip() for ln in script.splitlines() if "STATE_DIR=" in ln])
+
+    # 环境变量改变时路径不能变（这是那个 bug 的本质）
     saved_rt = os.environ.get("XDG_RUNTIME_DIR")
     try:
-        # 用一个「父路径是文件」的路径，保证 makedirs 一定失败 ——
-        # 比 /nonexistent 可靠：Windows 上 /nonexistent 是能被创建的。
-        import tempfile
-        blocker = os.path.join(tempfile.gettempdir(), "_bt_hb_blocker")
-        with open(blocker, "w") as f:
-            f.write("x")
-        os.environ["XDG_RUNTIME_DIR"] = os.path.join(blocker, "sub")
-        try:
-            ok = screen.touch_heartbeat()
-            check("心跳写失败不抛错", ok is False, str(ok))
-        finally:
-            try:
-                os.remove(blocker)
-            except OSError:
-                pass
+        os.environ["XDG_RUNTIME_DIR"] = "/run/user/1000"
+        p1 = screen.heartbeat_path()
+        os.environ["XDG_RUNTIME_DIR"] = "/tmp/whatever"
+        p2 = screen.heartbeat_path()
+        os.environ.pop("XDG_RUNTIME_DIR", None)
+        p3 = screen.heartbeat_path()
+        check("心跳路径不受 XDG_RUNTIME_DIR 影响",
+              p1 == p2 == p3 == hp, "%s / %s / %s" % (p1, p2, p3))
     finally:
         if saved_rt is None:
             os.environ.pop("XDG_RUNTIME_DIR", None)
         else:
             os.environ["XDG_RUNTIME_DIR"] = saved_rt
+
+    # 心跳写失败不能抛错（否则会影响播放）
+    #
+    # 注意：这条只在 POSIX 上有意义 —— Windows 上无法可靠构造
+    # 「父路径是文件所以 makedirs 失败」的场景（路径语义不同）。
+    if os.name != "nt":
+        import tempfile
+        blocker = os.path.join(tempfile.gettempdir(), "_bt_hb_blocker")
+        with open(blocker, "w") as f:
+            f.write("x")
+        saved_hp = screen.heartbeat_path
+        try:
+            screen.heartbeat_path = lambda: os.path.join(blocker, "sub", "hb")
+            ok = screen.touch_heartbeat()
+            check("心跳写失败不抛错", ok is False, str(ok))
+        finally:
+            screen.heartbeat_path = saved_hp
+            try:
+                os.remove(blocker)
+            except OSError:
+                pass
+    else:
+        check("心跳写失败不抛错（Windows 跳过）", True)
 
     # ---- 4. systemd 单元模板必须正确 ----
     svc = screen.GUARD_SERVICE

@@ -734,8 +734,8 @@ def _guard_script():
 # 进程外看护：插件进程死掉后仍能把卡住的面板救回来。
 set -u
 
-STATE_DIR="${XDG_RUNTIME_DIR:-/tmp}/bt-speaker-guard"
-HEARTBEAT="$STATE_DIR/heartbeat"
+STATE_DIR="/tmp/bt-speaker-guard"
+HEARTBEAT="/tmp/bt-speaker-guard/heartbeat"
 # 心跳超过这么久没更新，就认为插件已经不在了（秒）。
 # 插件每 10 秒 touch 一次，60 秒给足了容忍度（GC 停顿 / 短暂卡顿）。
 STALE_SEC=60
@@ -811,9 +811,23 @@ fi
 
 
 def heartbeat_path():
-    """心跳文件路径（插件周期性 touch，看护据此判断插件是否还活着）。"""
-    base = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
-    return os.path.join(base, "bt-speaker-guard", "heartbeat")
+    """心跳文件路径（插件周期性 touch，看护据此判断插件是否还活着）。
+
+    ⚠️ 路径**必须固定**，不能依赖 `XDG_RUNTIME_DIR`。
+    ------------------------------------------------
+    真机事故（v3.4.3，2026-12-08）：插件后端运行在 Decky 的环境里，
+    **没有 `XDG_RUNTIME_DIR`**；而 systemd 用户服务**一定有**
+    （`/run/user/1000`）。于是：
+
+        插件写  /tmp/bt-speaker-guard/heartbeat
+        看护读  /run/user/1000/bt-speaker-guard/heartbeat
+
+    两个文件永远对不上，看护认为插件已死，每 2 分钟把正在用的息屏点亮。
+    用户看到的就是「测试没有 5 分钟背光又亮起来了」。
+
+    现在改成固定的绝对路径，双方一致，与环境变量无关。
+    """
+    return "/tmp/bt-speaker-guard/heartbeat"
 
 
 def touch_heartbeat():
@@ -909,11 +923,29 @@ def guard_installed():
 
 
 def _systemctl_user(*args):
-    """跑一次 `systemctl --user ...`，返回 (ok, 输出)。"""
+    """跑一次 `systemctl --user ...`，返回 (ok, 输出)。
+
+    ⚠️ Decky 后端的环境里**没有 `XDG_RUNTIME_DIR`**（真机确认，v3.4.3），
+    于是 `systemctl --user` 会失败：
+
+        Failed to connect to user scope bus via local transport:
+        $DBUS_SESSION_BUS_ADDRESS and $XDG_RUNTIME_DIR not defined
+
+    这个坑在 `btutil.py` 里已经处理过一次（那次是 bluetoothctl），
+    这里必须同样处理，否则看护装不上、心跳也不会被正确关联。
+    """
     import subprocess
+
+    env = dict(os.environ)
+    getuid = getattr(os, "getuid", None)
+    if getuid is not None:
+        env.setdefault("XDG_RUNTIME_DIR", "/run/user/%d" % getuid())
+    runtime = env.get("XDG_RUNTIME_DIR", "")
+    if runtime and not env.get("DBUS_SESSION_BUS_ADDRESS"):
+        env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=%s/bus" % runtime
     try:
         p = subprocess.run(["systemctl", "--user"] + list(args),
-                           capture_output=True, text=True, timeout=20)
+                           capture_output=True, text=True, timeout=20, env=env)
         return p.returncode == 0, (p.stdout or "") + (p.stderr or "")
     except Exception as e:  # noqa: BLE001
         return False, str(e)
