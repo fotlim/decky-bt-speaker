@@ -4,6 +4,65 @@
 
 ---
 
+## [3.4.4] - 2026-12-08
+
+**修：看护把活着的插件当成死了，每 2 分钟把屏幕点亮一次**
+
+真机反馈：
+
+> 测试没有 5 分钟背光又亮起来了
+
+看护日志（12:56:39）：
+
+```
+panel is off and there is no plugin heartbeat; waking it
+```
+
+看护没看错——在它眼里心跳确实不存在。问题是**两边看的不是同一个文件**：
+
+```
+插件（Decky 后端，没有 XDG_RUNTIME_DIR）  /tmp/bt-speaker-guard/heartbeat
+看护（systemd 用户单元，一定有）          /run/user/1000/bt-speaker-guard/heartbeat
+```
+
+这两个路径永远对不上，于是看护把活着的插件判成死了，每 2 分钟唤醒一次面板。
+
+### 修法
+
+**1. 心跳路径改成固定绝对路径**
+
+`heartbeat_path()` 不再从 `XDG_RUNTIME_DIR` 推导，直接返回常量；生成的看护
+脚本也引用同一个字面量。环境差异再也无法把两边拆开。
+
+**2. `systemctl --user` 补上会话环境变量**
+
+`_systemctl_user()` 现在导出 `XDG_RUNTIME_DIR` 和 `DBUS_SESSION_BUS_ADDRESS`。
+没有它们，Decky 后端调 `systemctl --user` 会报
+`Failed to connect to user scope bus via local transport` —— 这正是
+「单元文件明明写对了，安装却报失败」的原因。`btutil.py` 早就为
+`bluetoothctl` 处理过同样的问题。
+
+**3. 安装结果按事实判定**
+
+不再因为 `daemon-reload` 在降级环境里跑就报失败，改为验证单元文件是否存在、
+定时器是否 `active`。
+
+### 真机验证
+
+| 检查项 | 结果 |
+|---|---|
+| 两边路径一致 | PASS |
+| 心跳 mtime 持续推进 | PASS |
+| 心跳新鲜 → 面板保持关闭 | PASS |
+| 心跳过期 → 面板被唤醒 | PASS |
+
+### 测试
+
+新增断言：固定路径不随 `XDG_RUNTIME_DIR` 变化，且看护脚本引用的路径必须与
+Python 写入的完全一致。八套测试全部通过。
+
+---
+
 ## [3.4.3] - 2026-12-08
 
 **修：息屏后卡死，屏幕再也亮不回来**

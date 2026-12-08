@@ -5,7 +5,7 @@
 > **Turn your Steam Deck into a *usable* Bluetooth speaker and audio hub.**
 > Phones, tablets and PCs connect and play music straight out of the Deck's surprisingly good stereo speakers.
 
-[![Version](https://img.shields.io/badge/version-2.4.5-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.4.4-blue.svg)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![SteamOS](https://img.shields.io/badge/SteamOS-3.7%2B-1a9fff.svg)](https://store.steampowered.com/steamos)
 
@@ -343,7 +343,7 @@ Log path: `~/homebrew/logs/decky-bt-speaker/bt-speaker.log`
 | Audio stutters | 2.4 GHz interference — move away from the router / USB 3.0, or switch Wi-Fi to 5 GHz |
 | No sound after switching EQ | PipeWire needs a second or two to restart; if it persists, reboot the Deck |
 | Link lost after closing the lid | Confirm "Restore after sleep" is on; check the captured event count in Diagnostics |
-| **Bluetooth drops a few minutes after turning the screen off** | The Deck fell asleep on the idle timer, not a Bluetooth bug. v2.8.0+ holds a suspend inhibitor while the screen is off. If it still happens, check `chk.inhibit` in Diagnostics — if `systemd-inhibit` is missing, set "Sleep after idle" to Off in Steam > Settings > Power |
+| **Bluetooth drops a few minutes after turning the screen off** | The Deck fell asleep on the idle timer, not a Bluetooth bug. v3.4.0+ holds Steam's own `ScreenSaver.Inhibit` cookie while the screen is off. If it still happens, check `chk.inhibit` in Diagnostics — if the cookie was refused, set "Sleep after idle" to Off in Steam > Settings > Power |
 | **Plugin panel shows an error and never loads** | If the message is TypeError: DFL.xxx is not a function, your Decky loader is older than the plugin expects. Fixed in v2.8.2 — never call host APIs at module top level, always degrade gracefully. Update the plugin. |
 | Volume slider showed 0% | Fixed in v2.4.3+ — replaced with relative-step buttons |
 
@@ -409,7 +409,7 @@ python pack.py          # package the zip
 
 ## Version history
 
-See [CHANGELOG.md](CHANGELOG.md). Current **v3.3.2**.
+See [CHANGELOG.md](CHANGELOG.md). Current **v3.4.4**.
 
 | Version | Contents |
 |---|---|
@@ -463,7 +463,15 @@ See [CHANGELOG.md](CHANGELOG.md). Current **v3.3.2**.
 | 3.2.2 | Track titles no longer show as octal escapes (\347\272\257) and the status badge no longer shows s "playing |
 | 3.3.0 | Halved polling cost (17 → 8 processes per poll): shared read cache for pactl/pw-dump/wpctl, cached versions and player tree, merged busctl properties; parallelised status(); smooth progress interpolation; gamepad handlers no longer double-fire or silently swallow errors; fixed a possible permanent black screen after dimming |
 | 3.3.1 | Fixed an infinite loop in octal decoding that could freeze the whole plugin; built-in mic no longer mistaken for a Bluetooth source; multi-sink list no longer always empty; A2DP picks the right card when several exist; quality preset no longer re-enables peer volume control; resample config moved to the PipeWire directory where it actually takes effect |
-| 3.3.2 | Store-readiness cleanup: dist/ no longer committed (the store CI builds it), LICENSE switched to BSD 3-Clause keeping the template copyright, added 	ests_store.py compliance self-check |
+| 3.3.2 | Store-readiness cleanup: dist/ no longer committed (the store CI builds it), LICENSE switched to BSD 3-Clause keeping the template copyright, added `tests_store.py` compliance self-check |
+| 3.3.5 | Kept the real fix, reverted a wrong guess: a paused track no longer reports "Negotiating audio" again (the link was always fine) |
+| 3.3.6 | Every user-facing backend string translated to English — logs and exception messages are what users paste when asking for help (reviewer feedback in #1206) |
+| 3.3.7 | When the anti-suspend lock is refused, say what happened instead of echoing systemd's `access denied` (reported in #1206) |
+| 3.4.0 | **Real panel power-off and real idle inhibition (verified on hardware)** — Gamescope `display_sleep` takes the internal panel to `DPMS Off` instead of dimming under a black overlay; Steam's `ScreenSaver.Inhibit` cookie replaces the polkit-refused logind lock; the cookie is held over a long-lived standard-library D-Bus connection at 0 s CPU |
+| 3.4.1 | **Fix the screen waking up 5–10 min after turning it off** — the criterion changed from "how long has it been off" to "how long has there been no audio"; removed the frontend's hard-coded 5-minute timer that fired alongside the backend guard; added a 12-hour absolute cap |
+| 3.4.2 | **Fix crackling and sudden silence mid-playback** — the user-level `bluez5.roles` / `bluez5.codecs` were written as arrays while the system writes strings, so WirePlumber 0.5.18 skipped the whole key as an incompatible container. The config had never taken effect: devices negotiated as `audio-gateway` and the codec stayed on `aptx_hd`. Now strings; verified the merge warning is gone and the adapter advertises only the two A2DP roles |
+| 3.4.3 | **Fix the panel getting stuck off with no way back** — Gamescope keeps the sleep state in the compositor, so a plugin restart forgot it entirely. Three layers: startup self-heal from the DRM state, an out-of-process systemd user timer, and a heartbeat criterion (audio is not a usable signal — `bluez_input` stays `state=running` while a phone is connected but silent) |
+| 3.4.4 | **Fix the guard waking a live plugin's panel every 2 minutes** — the plugin and the guard were watching different heartbeat paths (`/tmp/...` vs `/run/user/1000/...`), because the Decky backend has no `XDG_RUNTIME_DIR`. Now one fixed absolute path, and `systemctl --user` calls export the session env they need |
 
 ---
 
@@ -491,7 +499,7 @@ MIT © 大肥鱼 (BigFatFish)
 > **把 Steam Deck 变成一台「好用的」蓝牙音箱与音频中枢。**
 > 手机、平板、电脑连上来就能放歌，声音从 Deck 那对素质不错的双喇叭出来。
 
-[![Version](https://img.shields.io/badge/version-2.4.5-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.4.4-blue.svg)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![SteamOS](https://img.shields.io/badge/SteamOS-3.7%2B-1a9fff.svg)](https://store.steampowered.com/steamos)
 
@@ -700,27 +708,63 @@ python pack.py          # 打包
 - **不支持麦克风回传**。只开 A2DP Sink，没开 HFP AG。
 - **建议手机端音量拉满**，由 Deck 侧调 —— 很多手机不把 sink 的音量当回事。
 
-### 息屏无法阻止 Deck 自动挂起
+### 息屏：真关屏，且 Deck 不会自己睡过去
 
-「息屏当音箱（继续播放）」会关掉面板并保持音频。它还会尝试拿一个
-`systemd-inhibit` 锁，防止空闲计时器把 Deck 挂起、断掉音频链路——
-**但这个锁会被拒绝**，所以插件会弹出说明，而不是静默假装一切正常。
+从 **v3.4.0** 起这两半都解决了，并且都在真机上验证过
+（Steam Deck LCD、SteamOS 3.9.5、游戏模式、电池供电、非特权用户）。
 
-原因：`block` 类型的抑制锁需要 polkit 授权，而默认策略只授予登录会话内的
-进程。Decky 插件后端以你的用户身份运行，但在会话之外，所以请求被拒绝。
-这是 Decky 的架构限制，插件绕不过去——任何用户级服务拿 `block` 锁都会遇到
-同样的墙。（systemd 作者
-[描述过同样的区别](https://lists.x.org/archives/systemd-devel/2020-January/043940.html)：
-登录 shell 从默认策略获得 polkit 权限，服务则没有。）
+**面板是真的关掉了。** 老办法（背光压到最低 + 盖黑幕）并没有关屏：
+`brightness=0` 会被驱动钳住，`bl_power` 是 root 只读、`chmod` 之后也不生效，
+显示输出全程还是 `DPMS On`。现在插件只对内屏发 Gamescope 的
+`display_sleep` 请求：
 
-**实际影响**：屏幕确实会关、音乐继续放，但如果 Deck 的闲置超时到了，它仍然
-会挂起，音频链路随之断开。
+```
+关屏前:  dpms=On   enabled=enabled
+关屏中:  dpms=Off  enabled=disabled   ← 背光真的灭了
+关屏后:  dpms=On   enabled=enabled
+```
 
-**怎么办**：把 Deck 当音箱用时，在 **Steam > 设置 > 电源** 里调高或关闭
-「闲置后休眠」。这是系统设置，与插件是否运行无关。
+如果 Gamescope 不可用（桌面模式，或将来私有协议变了），插件会退回调暗，
+并在界面上说明，而不是假装关掉了面板。
 
-我们刻意不为这个附带 polkit 规则：那需要给插件加 `root` 标志，为了一个便利
-功能付出过大的信任和审核成本。
+**Deck 不会因为闲置而挂起了。** 之前的 `systemd-inhibit --mode=block` 锁会被
+polkit 拒绝（`block` 类型需要登录会话内的进程，而 Decky 后端在会话之外），
+那正是用户看到的 `access denied`。现在改为持有 Steam 自己的
+`org.freedesktop.ScreenSaver.Inhibit` cookie。同一台 Deck 上的实测：
+
+| 条件 | 结果 |
+|---|---|
+| 不拿 cookie（对照组） | 294 秒变暗，15 分钟挂起 |
+| Valve `LowPowerMode1` handle | 仍然 15 分钟挂起 |
+| logind `block` 锁 | `Access denied` |
+| **持有 Steam cookie，17 分钟** | **不变暗、不挂起，音频全程不断** |
+| 持有时手动按电源键 | 仍然允许（`BlockInhibited` 为空） |
+
+cookie 的生命周期等于申请它的那条 D-Bus 连接，所以插件维持一条长连接
+（`dbusmini.py`，纯标准库）。一次性 `busctl` 调用**不行**——进程退出即断开，
+cookie 立刻被释放。
+
+持有期间的代价：**60 秒内 0.000 秒 CPU、1 次唤醒**，内存多约 4 MB。
+没有任何轮询，连接空闲时是阻塞的。
+
+手动休眠、电源键和合盖行为完全不受影响——这个抑制只覆盖 idle，
+不碰 `handle-power-key` / `handle-lid-switch`。
+
+### 屏幕会保持关多久
+
+屏幕关多久取决于**音频还在不在放**，而不是定时器：看护每 5 秒采样一次，
+所以你一直放，Deck 就一直黑着。
+
+两种情况它会自己亮回来：
+
+- 连续 5 分钟没有音频（`IDLE_RESTORE_SECONDS`）——你大概不听了，
+  与其让你对着黑屏，不如把屏幕还给你
+- 累计 12 小时（`MAX_DIM_SECONDS`）——绝对上限，防止被遗忘的 Deck 永远黑着
+
+任何输入（按键、触摸屏、手柄）都会立刻唤醒，这是主路径，和上面两个计时器无关。
+
+v3.4.1 之前这里是个写死的 5 分钟定时器，即使还在放歌也会触发，
+这就是「放着放着屏幕自己亮了」的原因。
 
 ### 禁用插件不会让 Deck 失去蓝牙音箱能力
 
@@ -777,7 +821,7 @@ SteamOS 3.7+ 自带的 WirePlumber 默认 `bluez5.roles` 里就含 `a2dp_sink`�
 | 声音断续 | 2.4GHz 干扰，远离路由器 / USB 3.0；或用 5GHz Wi-Fi |
 | 切 EQ 后没声音 | PipeWire 重启需要一两秒，等一下；还不行就重启 Deck |
 | 合盖再开盖失联 | 确认「睡眠唤醒后自动恢复」开着，诊断页看已捕获事件数 |
-| **息屏几分钟后蓝牙自动断** | Deck 在闲置计时器上睡着了，不是蓝牙问题。v2.8.0+ 息屏时会持休眠抑制锁。若仍出现，看诊断页的 `chk.inhibit` —— 没有 `systemd-inhibit` 就去 Steam > 设置 > 电源 把「闲置后休眠」关掉 |
+| **息屏几分钟后蓝牙自动断** | Deck 在闲置计时器上睡着了，不是蓝牙问题。v3.4.0+ 息屏时持有 Steam 自己的 `ScreenSaver.Inhibit` cookie。若仍出现，看诊断页的 `chk.inhibit` —— cookie 被拒的话，就去 Steam > 设置 > 电源 把「闲置后休眠」关掉 |
 | **插件面板报错、完全打不开** | 若报 TypeError: DFL.xxx is not a function，说明 Decky loader 比插件预期的旧。v2.8.2 已修复 —— 不在模块顶层调宿主 API，缺失时静默降级。请更新插件。 |
 | 音量滑条显示 0% | v2.4.3+ 已修复 —— 改成相对调节按钮 |
 
@@ -852,7 +896,7 @@ python pack.py          # 打包 zip
 
 ## 版本历史
 
-见 [CHANGELOG.md](CHANGELOG.md)。当前 **v3.3.2**。
+见 [CHANGELOG.md](CHANGELOG.md)。当前 **v3.4.4**。
 
 | 版本 | 内容 |
 |---|---|
@@ -906,10 +950,15 @@ python pack.py          # 打包 zip
 | 3.2.2 | 修曲名显示成八进制反斜杠数字、状态徽章带 s " 前缀 |
 | 3.3.0 | 轮询开销减半（17 → 8 个进程）：pactl/pw-dump/wpctl 共享读取缓存、版本号与 player 树缓存、busctl 多属性合并；status() 改并发；进度条平滑插值；手柄按键不再双触发、不再静默吞错；修掉息屏后可能永久黑屏的隐患 |
 | 3.3.1 | 修掉一个能卡死整个插件的死循环（八进制解码）；内置麦克风不再被误判为蓝牙源；多输出 sink 列表不再永远为空；多卡时 A2DP 选对卡；音质预设不再把「对端抢音量」带回来；重采样配置移到真正生效的 PipeWire 目录 |
-| 3.3.2 | 商店合规清理：dist/ 不再入库（商店 CI 自己构建）、LICENSE 换成 BSD 3-Clause 并保留模板版权、新增 	ests_store.py 合规自检 |
+| 3.3.2 | 商店合规清理：dist/ 不再入库（商店 CI 自己构建）、LICENSE 换成 BSD 3-Clause 并保留模板版权、新增 `tests_store.py` 合规自检 |
+| 3.3.5 | 只留真修复、撤掉一次方向错误的尝试：暂停的曲目不再被误报成「正在协商音频」（链路一直是好的） |
+| 3.3.6 | 后端所有面向用户的字符串改为英文 —— 日志和异常信息正是用户求助时要粘贴的东西（#1206 审核意见） |
+| 3.3.7 | 拿不到防挂起锁时说人话，不再把 systemd 的 `access denied` 直接甩给用户（#1206 反馈） |
 | 3.4.0 | **真关屏 + 真防休眠（真机验证）**：改用 Gamescope `display_sleep` 让内屏 `DPMS Off`（背光真的灭），不再只是压亮度盖黑幕；改用 Steam `ScreenSaver.Inhibit` cookie 阻止空闲休眠（logind block 锁被 polkit 拒绝，就是那个 `access denied`）；cookie 靠纯标准库的长连接持有，静置 CPU 占用 0 |
 | 3.4.1 | **修息屏 5~10 分钟自动亮回**：判据从「息屏多久」改成「多久没音频」——有音频就一直息屏，停了 5 分钟才恢复；删掉前端写死的 5 分钟定时器（它和后端 guard 各触发一次）；新增 12 小时绝对上限 |
 | 3.4.2 | **修播放中爆音 / 突然没声音**：用户级 WirePlumber 配置里的 `bluez5.roles` / `bluez5.codecs` 写成了数组，而系统写的是字符串，WirePlumber 0.5.18 合并时类型不兼容**整条跳过** —— 配置从未生效，设备被协商成 `audio-gateway`、编码一直用 `aptx_hd`。改成字符串后真机确认：合并警告消失、适配器只剩 A2DP 两角色、编码随预设切换 |
+| 3.4.3 | **修息屏卡死、屏幕再也亮不回来**：关屏状态存在 Gamescope 合成器里，插件一重启就全忘了（进程内的定时器救不了已经死掉的进程）。三层兜底：启动时读 DRM 状态自愈、进程外的 systemd 用户定时器、心跳判据（音频不是可用信号 —— 手机连着不放歌时 `bluez_input` 依然是 `state=running`） |
+| 3.4.4 | **修看护每 2 分钟把活着的插件唤醒一次**：插件和看护盯的不是同一个心跳文件（`/tmp/...` vs `/run/user/1000/...`），因为 Decky 后端没有 `XDG_RUNTIME_DIR`。改成单一固定绝对路径，并给 `systemctl --user` 补上会话环境变量 |
 
 ---
 
