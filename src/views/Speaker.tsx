@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import {
   PanelSection, PanelSectionRow, ButtonItem, ToggleField, Navigation, Focusable,
+  DropdownItem, SliderField,
 } from "@decky/ui";
 import { toaster } from "@decky/api";
-import { FaBluetooth, FaVolumeUp, FaVolumeMute, FaMobileAlt, FaLaptop, FaCog, FaMoon } from "react-icons/fa";
+import {
+  FaBluetooth, FaVolumeUp, FaVolumeMute, FaMobileAlt, FaLaptop, FaCog, FaMoon,
+  FaCopy,
+} from "react-icons/fa";
 import { api } from "../backend";
 import { useSpeaker } from "../store";
 import { COLORS, ROUTE, RADIUS, SPACE, FONT, TONES } from "../theme";
@@ -12,8 +16,21 @@ import { t } from "../i18n";
 import { setDimmed as setDimState } from "../dimState";
 import { versionLabel } from "../version";
 import { useSmoothPosition, fmtMs } from "../progress";
-/** 音量调节按钮：只发指令不读状态，因此不存在同步问题。 */
-function VolBtn({ onClick, label }: { onClick: () => void; label: string }) {
+/**
+ * 把秒数说成人话：`5 min` / `90 s`。
+ *
+ * 为什么不用 `Math.floor(sec/60)` 直接拼：滑杆 30 秒一档，
+ * 中间档位会出现 90 / 150 / 210 秒这种，直接显示 "1 分" 会丢精度，
+ * 而显示 "90 秒" 又不如 "1.5 min" 直观。这里按 60 秒以上取一位小数。
+ */
+function fmtSec(sec: number): string {
+  if (sec <= 0) return "0";
+  if (sec < 60) return `${Math.round(sec)}s`;
+  const m = sec / 60;
+  return Number.isInteger(m) ? `${m} min` : `${m.toFixed(1)} min`;
+}
+
+/** 音量调节按钮：只发指令不读状态，因此不存在同步问题。 */function VolBtn({ onClick, label }: { onClick: () => void; label: string }) {
   return (
     <Focusable
       onActivate={onClick}
@@ -29,8 +46,20 @@ function VolBtn({ onClick, label }: { onClick: () => void; label: string }) {
   );
 }
 export function Speaker() {
-  const { state, error } = useSpeaker();
+  const { state, error, refresh } = useSpeaker();
   const [busy, setBusy] = useState(false);
+  /**
+   * 静音断开的滑杆草稿（v3.5.0）。
+   *
+   * 和全屏页的 SettingsTab 同样的理由：`SliderField` 只有 `onChange`，
+   * 拖动过程中**每一格**都会触发一次。0~600 / 30 = 21 档，直接在这里
+   * 调后端 + refresh 就是二十来次 RPC，每次 refresh 还要 fork 一堆命令。
+   * 所以拖动只改本地草稿，停手 400ms 后才提交一次。
+   */
+  const [silenceDraft, setSilenceDraft] = useState<number | null>(null);
+  const silenceTimer = useRef<any>(null);
+  /** 复制诊断报告时防连点（report 要跑一遍完整 diagnose）。 */
+  const [copying, setCopying] = useState(false);
   // ⚠️ 可见性由 `useSpeaker()` 内部统一管理（引用计数），
   //    这里**不要**再调 setPanelVisible —— 那会让计数减两次，
   //    导致全屏页还开着却被判为「不可见」而降频到 30 秒。
@@ -140,6 +169,7 @@ export function Speaker() {
   }, [state?.screen?.dimmed]);
   const ad = state?.adapter;
   const connected = state?.connected || [];
+  const s = state?.settings || ({} as any);
 
   // 播放进度插值：后端最快 4 秒才给一次位置，这里按本地时钟平滑推进，
   // 否则进度条和歌词位置看起来是「一跳一跳」的（真机反馈「跟不上」）。
@@ -171,6 +201,79 @@ export function Speaker() {
     if (!state) return;
     const muted = !!state.volume?.muted;
     act(() => api.setMute(!muted), muted ? t("qam.unmute") : t("qam.mute"));
+  };
+
+  // ---- v3.5.0：把三个最常改的设置搬进 QAM -------------------------------
+  //
+  // 为什么搬这三个？
+  // --------------
+  // 真机使用下来，编码器 / 延迟档位 / 静音断开是**改得最频繁**的三项
+  // （换手机、Wi-Fi 干扰、换耳机都会想调），而它们原来只能
+  // QAM →「设备/设置」→ 全屏跳转 → 滚动找到 → 改 → 返回。
+  // 在游戏里这一跳会把画面切走，代价远高于这三个控件的复杂度。
+  //
+  // 为什么是这三个而不是别的？
+  // ------------------------
+  // 它们都是「N 选一 / 单值」的小控件，在 415px 宽度里放得下。
+  // 扫描配对、AutoEQ 粘贴、诊断日志需要宽屏和键盘，留在全屏页。
+  const pickCodec = async (key: string) => {
+    await act(async () => {
+      const r = await api.setCodecPreset(key);
+      toaster.toast({
+        title: `${t("set.codec")}: ${t(`codec.${key}`)}`,
+        body: r.active_profile ? t("set.codecCurrent", { codec: r.active_profile }) : "",
+      });
+      // WirePlumber 重启 + 重新协商要几秒，等一下再刷新才看得到新编码
+      setTimeout(() => refresh(), 1500);
+    });
+  };
+  const pickLatency = async (key: string) => {
+    await act(async () => {
+      await api.setLatencyProfile(key);
+      toaster.toast({ title: t(`lat.${key}`), body: "" });
+      setTimeout(() => refresh(), 1200);
+    });
+  };
+  const commitSilence = async (sec: number) => {
+    try {
+      await api.setSilenceTimeout(sec);
+      refresh();
+    } catch (e) {
+      toaster.toast({ title: t("toast.saveFailed"), body: errMsg(e) });
+    }
+  };
+  const scheduleSilence = (sec: number) => {
+    if (silenceTimer.current) clearTimeout(silenceTimer.current);
+    silenceTimer.current = setTimeout(() => {
+      silenceTimer.current = null;
+      setSilenceDraft(null);       // 提交后交还给后端真实值
+      commitSilence(sec);
+    }, 400);
+  };
+  useEffect(() => () => {
+    if (silenceTimer.current) clearTimeout(silenceTimer.current);
+  }, []);
+
+  /**
+   * 复制诊断报告到剪贴板。
+   *
+   * 为什么放在 QAM：审核者 ynhhoJ 在 #1206 里担心「用户看不懂日志、
+   * 没法自己解决问题」。全屏页早就有这个按钮，但用户报问题时
+   * 通常正卡在游戏里 —— 让他先跳一次全屏页，等于把自助排查的门槛
+   * 抬高一跳。一个按钮的成本，直接消掉这个门槛。
+   */
+  const copyReport = async () => {
+    if (copying) return;
+    setCopying(true);
+    try {
+      const r = await api.report();
+      await navigator.clipboard.writeText(r.text);
+      toaster.toast({ title: t("diag.copied"), body: t("diag.copiedBody") });
+    } catch (e) {
+      toaster.toast({ title: t("toast.failed"), body: errMsg(e) });
+    } finally {
+      setCopying(false);
+    }
   };
   return (
     <PanelSection>
@@ -437,6 +540,57 @@ export function Speaker() {
         </Focusable>
       </div>
 
+      {/* ---- v3.5.0：三个最常改的设置，直接放 QAM ------------------------
+          编码器 / 延迟档位 / 静音断开。三者都是「N 选一」的小控件，
+          415px 宽度放得下；而它们原来藏在「设备/设置」的一次全屏跳转后面，
+          在游戏里那一跳会把画面切走。
+          需要宽屏的（扫描配对、AutoEQ 粘贴、诊断日志）仍然留在全屏页。 */}
+      {state && (
+        <>
+          <DropdownItem
+            label={t("set.codec")}
+            description={t("qam.codecDesc")}
+            menuLabel={t("set.codec")}
+            rgOptions={(state.quality?.presets || []).map((p) => ({
+              data: p.key,
+              label: t(p.label_key),
+            }))}
+            selectedOption={s.codec_preset || "balanced"}
+            disabled={busy}
+            onChange={(opt) => pickCodec(opt.data)}
+          />
+
+          <DropdownItem
+            label={t("set.latency")}
+            description={t("qam.latencyDesc")}
+            menuLabel={t("set.latency")}
+            rgOptions={(state.output?.latency_profiles || []).map((p) => ({
+              data: p.key,
+              label: `${t(p.label_key)} · ~${p.latency_ms}ms`,
+            }))}
+            selectedOption={s.latency_profile || "balanced"}
+            disabled={busy}
+            onChange={(opt) => pickLatency(opt.data)}
+          />
+
+          {/* 静音断开：滑杆。0 = 关闭，所以值要显式说明，不能只靠档位刻度。 */}
+          <SliderField
+            label={t("set.silence")}
+            description={
+              (silenceDraft ?? (s.silence_disconnect ?? 0)) > 0
+                ? t("qam.silenceOn", { n: fmtSec(silenceDraft ?? (s.silence_disconnect ?? 0)) })
+                : t("qam.silenceOffDesc")
+            }
+            value={silenceDraft ?? (s.silence_disconnect ?? 0)}
+            min={0}
+            max={600}
+            step={30}
+            showValue={false}
+            onChange={(v) => { setSilenceDraft(v); scheduleSilence(v); }}
+          />
+        </>
+      )}
+
       {connected.length === 0 && ad?.discoverable && (
         <div style={{ fontSize: 12, color: COLORS.dim, margin: "4px 4px 0", lineHeight: 1.6 }}>
           {t("qam.hintFind", { alias: ad.alias })}
@@ -476,6 +630,18 @@ export function Speaker() {
       )}
 
       {/* 背光只变暗（bl_power 是 root 只读）时，给一键修复入口 */}
+
+      {/* v3.5.0：复制诊断报告。
+          审核者担心用户没法自己排查（#1206），而全屏页那个按钮
+          要先跳一次页面才够得着。报问题时用户通常正卡在游戏里，
+          所以这里放一个直达入口。 */}
+      <PanelSectionRow>
+        <ButtonItem layout="below" onClick={copyReport} disabled={copying}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
+            <FaCopy size={11} /> {copying ? t("qam.copyingReport") : t("qam.copyReport")}
+          </div>
+        </ButtonItem>
+      </PanelSectionRow>
 
       <PanelSectionRow>
         <ButtonItem layout="below" onClick={() => Navigation.Navigate(ROUTE)}>

@@ -5,7 +5,7 @@
 > **Turn your Steam Deck into a *usable* Bluetooth speaker and audio hub.**
 > Phones, tablets and PCs connect and play music straight out of the Deck's surprisingly good stereo speakers.
 
-[![Version](https://img.shields.io/badge/version-3.4.4-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.5.0-blue.svg)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![SteamOS](https://img.shields.io/badge/SteamOS-3.7%2B-1a9fff.svg)](https://store.steampowered.com/steamos)
 
@@ -153,6 +153,15 @@ python pack.py          # package the zip
 3. Search `Steam Deck` in your phone's Bluetooth settings and pair
 4. Play music — it comes out of the Deck
 5. Want to change the tone? Full page → **Equalizer** → pick a preset
+
+Step 2 is the only one-time trip to the full page. After that, everything you
+change often is in the QAM panel: volume, the **codec preset**, the **latency
+profile**, **auto-disconnect after silence**, and **copy diagnostic report** —
+no need to leave the game for those.
+
+The full page is the advanced console — scanning/pairing, AutoEQ import, the
+equalizer, the 12 self-checks and the log viewer. Those need the width, so they
+live there.
 
 > 💡 For the first pairing, try Desktop Mode. On some phones (iOS especially) the pairing dialog can be hidden behind the Steam UI in Game Mode.
 
@@ -409,7 +418,7 @@ python pack.py          # package the zip
 
 ## Version history
 
-See [CHANGELOG.md](CHANGELOG.md). Current **v3.4.4**.
+See [CHANGELOG.md](CHANGELOG.md). Current **v3.5.0**.
 
 | Version | Contents |
 |---|---|
@@ -472,6 +481,7 @@ See [CHANGELOG.md](CHANGELOG.md). Current **v3.4.4**.
 | 3.4.2 | **Fix crackling and sudden silence mid-playback** — the user-level `bluez5.roles` / `bluez5.codecs` were written as arrays while the system writes strings, so WirePlumber 0.5.18 skipped the whole key as an incompatible container. The config had never taken effect: devices negotiated as `audio-gateway` and the codec stayed on `aptx_hd`. Now strings; verified the merge warning is gone and the adapter advertises only the two A2DP roles |
 | 3.4.3 | **Fix the panel getting stuck off with no way back** — Gamescope keeps the sleep state in the compositor, so a plugin restart forgot it entirely. Three layers: startup self-heal from the DRM state, an out-of-process systemd user timer, and a heartbeat criterion (audio is not a usable signal — `bluez_input` stays `state=running` while a phone is connected but silent) |
 | 3.4.4 | **Fix the guard waking a live plugin's panel every 2 minutes** — the plugin and the guard were watching different heartbeat paths (`/tmp/...` vs `/run/user/1000/...`), because the Decky backend has no `XDG_RUNTIME_DIR`. Now one fixed absolute path, and `systemctl --user` calls export the session env they need |
+| 3.5.0 | **QAM first: the three settings people actually change no longer need a full-page detour** — codec preset, latency profile and auto-disconnect-after-silence moved into the QAM panel as native dropdowns and a debounced slider. The full page stays as the advanced console for scanning/pairing, AutoEQ import, diagnostics and logs, all of which need the width. Also added a one-tap "copy diagnostic report" in QAM, so reporting a problem no longer requires leaving the game |
 
 ---
 
@@ -499,7 +509,7 @@ MIT © 大肥鱼 (BigFatFish)
 > **把 Steam Deck 变成一台「好用的」蓝牙音箱与音频中枢。**
 > 手机、平板、电脑连上来就能放歌，声音从 Deck 那对素质不错的双喇叭出来。
 
-[![Version](https://img.shields.io/badge/version-3.4.4-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.5.0-blue.svg)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![SteamOS](https://img.shields.io/badge/SteamOS-3.7%2B-1a9fff.svg)](https://store.steampowered.com/steamos)
 
@@ -645,6 +655,13 @@ python pack.py          # 打包
 3. 手机蓝牙里搜 `Steam Deck`，配对
 4. 放歌，声音从 Deck 出来
 5. 想调音色？全屏页 → **均衡器** → 选个预设
+
+第 2 步是**唯一**需要去一次全屏页的操作。之后所有常改的东西都在 QAM 里：
+音量、**编码器预设**、**延迟档位**、**静音后自动断开**、**复制诊断报告** ——
+这些都不用离开游戏。
+
+全屏页是高级控制台：扫描配对、AutoEQ 导入、均衡器、12 项自检、日志查看。
+它们都需要屏幕宽度，所以放在那里。
 
 > 💡 首次配对建议在桌面模式试一次。个别手机（尤其 iOS）在游戏模式全屏时配对弹窗可能被 Steam 界面挡住。
 
@@ -896,7 +913,7 @@ python pack.py          # 打包 zip
 
 ## 版本历史
 
-见 [CHANGELOG.md](CHANGELOG.md)。当前 **v3.4.4**。
+见 [CHANGELOG.md](CHANGELOG.md)。当前 **v3.5.0**。
 
 | 版本 | 内容 |
 |---|---|
@@ -959,6 +976,7 @@ python pack.py          # 打包 zip
 | 3.4.2 | **修播放中爆音 / 突然没声音**：用户级 WirePlumber 配置里的 `bluez5.roles` / `bluez5.codecs` 写成了数组，而系统写的是字符串，WirePlumber 0.5.18 合并时类型不兼容**整条跳过** —— 配置从未生效，设备被协商成 `audio-gateway`、编码一直用 `aptx_hd`。改成字符串后真机确认：合并警告消失、适配器只剩 A2DP 两角色、编码随预设切换 |
 | 3.4.3 | **修息屏卡死、屏幕再也亮不回来**：关屏状态存在 Gamescope 合成器里，插件一重启就全忘了（进程内的定时器救不了已经死掉的进程）。三层兜底：启动时读 DRM 状态自愈、进程外的 systemd 用户定时器、心跳判据（音频不是可用信号 —— 手机连着不放歌时 `bluez_input` 依然是 `state=running`） |
 | 3.4.4 | **修看护每 2 分钟把活着的插件唤醒一次**：插件和看护盯的不是同一个心跳文件（`/tmp/...` vs `/run/user/1000/...`），因为 Decky 后端没有 `XDG_RUNTIME_DIR`。改成单一固定绝对路径，并给 `systemctl --user` 补上会话环境变量 |
+| 3.5.0 | **QAM 优先：三个真正常改的设置不用再跳全屏页** —— 编码器、延迟档位、静音断开搬进 QAM 面板，用原生下拉和防抖滑杆。全屏页保留为高级控制台（扫描配对、AutoEQ 导入、诊断、日志都需要宽度）。另在 QAM 加了「一键复制诊断报告」，报问题时不用离开游戏 |
 
 ---
 

@@ -516,6 +516,52 @@ def test_unload_does_not_touch_system():
     check("保留了用户手动断开的 RPC 接口",
           "async def disconnect_all(self):" in src, "")
 
+
+def test_qam_has_high_frequency_settings():
+    """v3.5.0：三个最常改的设置必须在 QAM 里，不能只存在于全屏页。
+
+    背景：编码器 / 延迟档位 / 静音断开是换手机、遇干扰、换耳机时
+    最常改的三项，原来只能 QAM →「设备/设置」→ 全屏跳转 → 滚动 → 改。
+    在游戏里那一跳会把画面切走，代价远高于控件本身的复杂度。
+
+    这个测试锁住三件事，防止以后重构时又悄悄搬回去：
+    1. 三个控件都在 Speaker.tsx 里（QAM 面板）
+    2. 它们调的是对应的后端接口
+    3. 静音滑杆仍然做防抖（否则拖一下就是二十来次 RPC）
+
+    同时锁住「复制诊断报告」在 QAM —— 这是对 #1206 审核意见
+    （用户没法自己排查问题）的直接回应，不该被无声移除。
+    """
+    import io
+    tsx = io.open("src/views/Speaker.tsx", encoding="utf-8").read()
+
+    # 1. 三个控件在场
+    check("QAM 有编码器下拉", "<DropdownItem" in tsx, "")
+    check("QAM 有延迟档位下拉", "pickLatency" in tsx, "")
+    check("QAM 有静音断开滑杆", "<SliderField" in tsx, "")
+
+    # 2. 调的是对应后端接口
+    check("编码器走 setCodecPreset", "api.setCodecPreset(" in tsx, "")
+    check("延迟走 setLatencyProfile", "api.setLatencyProfile(" in tsx, "")
+    check("静音走 setSilenceTimeout", "api.setSilenceTimeout(" in tsx, "")
+
+    # 3. 滑杆防抖：必须存在草稿状态 + 定时器
+    check("静音滑杆有草稿状态（防抖）", "silenceDraft" in tsx, "")
+    check("静音滑杆有提交定时器", "silenceTimer" in tsx, "")
+    check("卸载时清掉静音定时器",
+          "clearTimeout(silenceTimer.current)" in tsx, "")
+
+    # 4. 复制诊断报告
+    check("QAM 有复制诊断报告", "api.report()" in tsx, "")
+    check("复制走剪贴板", "clipboard.writeText" in tsx, "")
+
+    # 5. 全屏页仍然保留（它是高级控制台，不能被删掉）
+    import os
+    check("全屏页仍在（高级控制台）",
+          os.path.isfile("src/views/BtSpeakerPage.tsx"), "")
+    check("诊断 Tab 仍在", os.path.isfile("src/views/page/DiagTab.tsx"), "")
+
+
 def main():
     if not install_decky_stub():
         print("缺少 _decky_stub.py，无法导入 main")
@@ -527,7 +573,8 @@ def main():
                test_cache_bounded, test_auto_gain_session_reset,
                test_inflight_dedup, test_cache_failure_not_cached,
                test_keepalive_decoupled,
-               test_a2dp_stale_state, test_unload_does_not_touch_system):
+               test_a2dp_stale_state, test_unload_does_not_touch_system,
+               test_qam_has_high_frequency_settings):
         fn()
     print()
     if FAILED:
