@@ -909,6 +909,7 @@ python pack.py          # 打包 zip
 | 3.3.2 | 商店合规清理：dist/ 不再入库（商店 CI 自己构建）、LICENSE 换成 BSD 3-Clause 并保留模板版权、新增 	ests_store.py 合规自检 |
 | 3.4.0 | **真关屏 + 真防休眠（真机验证）**：改用 Gamescope `display_sleep` 让内屏 `DPMS Off`（背光真的灭），不再只是压亮度盖黑幕；改用 Steam `ScreenSaver.Inhibit` cookie 阻止空闲休眠（logind block 锁被 polkit 拒绝，就是那个 `access denied`）；cookie 靠纯标准库的长连接持有，静置 CPU 占用 0 |
 | 3.4.1 | **修息屏 5~10 分钟自动亮回**：判据从「息屏多久」改成「多久没音频」——有音频就一直息屏，停了 5 分钟才恢复；删掉前端写死的 5 分钟定时器（它和后端 guard 各触发一次）；新增 12 小时绝对上限 |
+| 3.4.2 | **修播放中爆音 / 突然没声音**：用户级 WirePlumber 配置里的 `bluez5.roles` / `bluez5.codecs` 写成了数组，而系统写的是字符串，WirePlumber 0.5.18 合并时类型不兼容**整条跳过** —— 配置从未生效，设备被协商成 `audio-gateway`、编码一直用 `aptx_hd`。改成字符串后真机确认：合并警告消失、适配器只剩 A2DP 两角色、编码随预设切换 |
 
 ---
 

@@ -4,6 +4,89 @@
 
 ---
 
+## [3.4.2] - 2026-12-08
+
+**修：播放中爆音、突然没声音，暂停再播又正常**
+
+真机反馈：
+
+> 播放过程出现了爆音，没音的现象，暂停后再播放就正常了。
+
+### 根因：用户级 WirePlumber 配置从未生效
+
+系统 `/etc/wireplumber/wireplumber.conf.d/bluez.conf` 里写的是**字符串**：
+
+```
+bluez5.roles = "[ a2dp_sink a2dp_source hfp_ag ]"
+```
+
+而插件生成的两份配置写的是**数组**：
+
+```
+bluez5.roles = [ a2dp_sink a2dp_source ]
+bluez5.codecs = [ sbc_xq aac sbc ]
+```
+
+WirePlumber 0.5.18 合并用户配置时类型不兼容，**整条跳过**：
+
+```
+wp-json-utils: skipping merge of bluez5.roles as JSON values are not
+compatible containers
+```
+
+于是这些关键配置**从来没有生效过**，造成两个后果：
+
+**1. 设备被协商成 `audio-gateway` 而不是干净的 `a2dp-sink`**
+
+系统默认角色仍带 `hfp_ag`（通话网关），手机因此把 Deck 当成双向网关。
+真机上蓝牙卡的 profile 列表只有 `off` 和 `audio-gateway`，
+**根本没有 `a2dp-sink`**，`pactl set-card-profile ... a2dp-sink` 报
+`No such entity`。
+
+**2. 编码一直是 `aptx_hd`**
+
+`bluez5.codecs` 同样被跳过，于是走系统默认协商，真机落到 `aptx_hd` ——
+带宽最高、延迟最低（`node.latency = 512/48000` ≈ 10.7 ms）。
+而真机上 WiFi 在**信道 1（2412 MHz）**，与蓝牙共用 2.4G 频谱，
+干扰下极易爆音断流；暂停再播重建缓冲就恢复，与反馈完全吻合。
+
+### 修法
+
+把两份配置里的 `bluez5.*` 列表值全部改成**字符串**，与系统配置类型一致：
+
+```
+bluez5.roles     = "[ a2dp_sink a2dp_source ]"
+bluez5.hw-volume = "[ a2dp_source ]"
+bluez5.codecs    = "[ sbc_xq aac sbc ]"
+```
+
+### 真机验证
+
+修复后：
+
+| 检查项 | 修复前 | 修复后 |
+|---|---|---|
+| `wp-json-utils` 合并警告 | 有 | **消失** |
+| 适配器 UUID | 含 `Handsfree Audio Gateway` | **只剩 A2DP 收发两角色** |
+| 编码（stable 预设） | `aptx_hd` | **`sbc`** |
+
+（编码确实随预设切换，说明 `bluez5.codecs` 这次真的生效了。）
+
+### 建议
+
+真机上 WiFi 在 2.4G 信道 1，与蓝牙频谱重叠。若仍有爆音：
+
+- 在插件里把音质预设切到 **Stable（纯 SBC）**
+- 或把 WiFi 换到 5G 频段
+
+### 测试
+
+新增回归测试，把「`bluez5.*` 列表必须写成字符串」钉死，
+覆盖 `bt.WP_CONF_TEMPLATE` 与 quality 的三个预设。
+八套测试全部通过。
+
+---
+
 ## [3.4.1] - 2026-12-08
 
 **修：点息屏后 5~10 分钟屏幕自己亮回来**

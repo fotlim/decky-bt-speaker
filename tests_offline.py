@@ -249,11 +249,29 @@ def test_wp_config():
             check("落在 wireplumber.conf.d", path.endswith(os.path.join("wireplumber", "wireplumber.conf.d", bt.WP_CONF_NAME)))
             text = open(path, encoding="utf-8").read()
             check("包含 a2dp_sink 角色", "a2dp_sink" in text)
-            check("没有 hfp_ag（避免通话网关）", "hfp_ag" not in text)
+            # ⚠️ hfp_ag 现在只应出现在注释里（解释为什么排除它），
+            # 真正生效的那行不能含它。所以按「非注释行」判断。
+            effective = [ln.strip() for ln in text.splitlines()
+                         if ln.strip() and not ln.strip().startswith("#")]
+            check("生效配置里没有 hfp_ag（避免通话网关）",
+                  not any("hfp_ag" in ln for ln in effective),
+                  [ln for ln in effective if "hfp_ag" in ln])
             check("media-source-role=playback", 'bluez5.media-source-role = "playback"' in text)
-            check("hw-volume 存在且只含 a2dp_source（不含 a2dp_sink）",
-                  "bluez5.hw-volume = [ a2dp_source ]" in text,
-                  [ln.strip() for ln in text.splitlines() if "hw-volume =" in ln])
+            # v3.4.2：bluez5.* 列表必须写成**字符串**。
+            # 写成数组会被 WirePlumber 整条跳过（真机日志：
+            # "skipping merge of bluez5.roles as JSON values are not
+            #  compatible containers"），等于配置从未生效。
+            check("roles 用字符串格式（数组会被 WirePlumber 跳过）",
+                  'bluez5.roles = "[ a2dp_sink a2dp_source ]"' in text,
+                  [ln.strip() for ln in effective if "bluez5.roles =" in ln])
+            check("hw-volume 用字符串格式且只含 a2dp_source",
+                  'bluez5.hw-volume = "[ a2dp_source ]"' in text,
+                  [ln.strip() for ln in effective if "hw-volume =" in ln])
+            check("生效配置里没有数组形式的 bluez5 键",
+                  not any(ln.startswith("bluez5.") and "[" in ln
+                          and not ln.split("=", 1)[1].strip().startswith('"')
+                          for ln in effective),
+                  [ln for ln in effective if ln.startswith("bluez5.")])
             check("禁用自动切耳机模式", "autoswitch-to-headset-profile = false" in text)
             check("占位符已替换", "{name}" not in text)
             check("installed() 为真", bt.WpConfig.installed())
@@ -648,6 +666,39 @@ def test_quality():
           bool(hw_lines) and "a2dp_sink" not in hw_lines[0], str(hw_lines))
     check("hw-volume 保留 a2dp_source",
           bool(hw_lines) and "a2dp_source" in hw_lines[0], str(hw_lines))
+
+    # ---- 回归：bluez5.* 列表必须写成字符串，不能写成数组（v3.4.2）----
+    #
+    # 真机根因（2026-12-08）：用户报告「播放中爆音、突然没声音，暂停再播正常」。
+    #
+    # 系统 /etc/wireplumber/wireplumber.conf.d/bluez.conf 写的是字符串：
+    #     bluez5.roles = "[ a2dp_sink a2dp_source hfp_ag ]"
+    # 而插件原来写的是数组：
+    #     bluez5.roles = [ a2dp_sink a2dp_source ]
+    #
+    # WirePlumber 0.5.18 合并时类型不兼容，**整条跳过**：
+    #     wp-json-utils: skipping merge of bluez5.roles as JSON values are
+    #     not compatible containers
+    #
+    # 后果：角色与编码配置从未生效。系统仍带 hfp_ag，手机把 Deck 协商成
+    # `audio-gateway`；编码则一直落到 aptx_hd（带宽最高、延迟最低），
+    # 在 2.4G WiFi 干扰下爆音断流。
+    #
+    # 这个测试把「必须是字符串」钉死，防止以后有人改回数组。
+    for name, conf in (("bt.WP_CONF_TEMPLATE", bt.WP_CONF_TEMPLATE),
+                       ("quality.balanced", quality.build_quality_conf("balanced")),
+                       ("quality.stable", quality.build_quality_conf("stable")),
+                       ("quality.quality", quality.build_quality_conf("quality"))):
+        eff = [ln.strip() for ln in conf.splitlines()
+               if ln.strip() and not ln.strip().startswith("#")]
+        bad = []
+        for ln in eff:
+            if not ln.startswith("bluez5.") or "[" not in ln:
+                continue
+            rhs = ln.split("=", 1)[1].strip()
+            if not rhs.startswith('"'):
+                bad.append(ln)
+        check("%s 的 bluez5 列表都用字符串格式" % name, not bad, str(bad))
 
     # ---- 回归：重采样配置必须写到 PipeWire 目录（v3.3.1）----
     #

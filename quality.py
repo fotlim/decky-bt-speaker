@@ -110,7 +110,20 @@ def build_quality_conf(preset_key):
 monitor.bluez.properties = {{
   # Codec priority: earlier entries are negotiated first.
   # 编码器优先级：列表里靠前的优先协商
-  bluez5.codecs = [ {codecs} ]
+  #
+  # ⚠️ 必须写成**字符串**，不能写成数组 —— 与 50-bt-speaker.conf 里
+  # `bluez5.roles` 同一个坑（v3.4.2 真机确认）：
+  #
+  #   系统 bluez.conf 用的是字符串  bluez5.roles = "[ ... ]"
+  #   用户配置若用数组，WirePlumber 0.5.18 合并时类型不兼容，**整条跳过**：
+  #       wp-json-utils: skipping merge of bluez5.roles as JSON values are
+  #       not compatible containers
+  #
+  #   后果：编码预设从未生效，一直用系统默认协商（真机上落到 aptx_hd），
+  #   而 aptx_hd 带宽最高、延迟最低（node.latency 仅 512/48000 ≈ 10.7ms），
+  #   在 2.4G 与 WiFi 共存的干扰下极易爆音 / 断流，
+  #   真机表现就是「播放中爆音、突然没声音，暂停再播又正常」。
+  bluez5.codecs = "[ {codecs} ]"
   # SBC-XQ: high-quality SBC variant, ~452 kbps, almost no compatibility loss.
   # SBC-XQ：SBC 的高质量变体，码率约 452 kbps，兼容性几乎无损失
   bluez5.enable-sbc-xq = true
@@ -123,7 +136,9 @@ monitor.bluez.properties = {{
   # "PC audio is quiet, phone is fine"). See 50-bt-speaker.conf.
   # 加上 a2dp_sink 会把音量控制权交给对端（Windows 滑块直接改 Deck 音量），
   # 详见 50-bt-speaker.conf 里的说明。
-  bluez5.hw-volume = [ a2dp_source ]
+  #
+  # ⚠️ 同样必须是字符串，理由同上。
+  bluez5.hw-volume = "[ a2dp_source ]"
 }}
 """.format(
         name=QUALITY_CONF_NAME,
