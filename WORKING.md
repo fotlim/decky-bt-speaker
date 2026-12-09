@@ -323,7 +323,11 @@ _REASON_MAP = {
 
 | 文件 | 行数 | 职责 |
 |---|---|---|
-| `main.py` | 2006 | Plugin 类，48 个 RPC，状态聚合 |
+| `main.py` | 1157 | Plugin 类：生命周期、状态聚合、内部方法 |
+| `rpc_mixins.py` | 970 | 48 个 RPC，按领域分 5 个 mixin |
+| `rpcbase.py` | 85 | `@_safe` 装饰器 + 错误包装（避免循环导入）|
+| `transport.py` | 130 | MediaTransport1 读取（编码器/链路状态）|
+| `bterr.py` | 75 | BlueZ 错误码 → i18n key |
 | `bt.py` | 1151 | BlueZ 封装（bluetoothctl + busctl） |
 | `screen.py` | 818 | 息屏、背光、Gamescope 协议 |
 | `inhibit.py` | 415 | 休眠抑制（D-Bus cookie） |
@@ -349,6 +353,9 @@ _REASON_MAP = {
 | 文件 | 行数 | 职责 |
 |---|---|---|
 | `src/views/qam/QamDevices.tsx` | 572 | 设备页（扫描/配对/管理） |
+| `src/views/qam/QamQuickBar.tsx` | 110 | 播放页快捷栏（息屏 + 可发现）|
+| `src/views/qam/ErrorBar.tsx` | 175 | 错误条 + 一键修复按钮 |
+| `src/views/qam/Marquee.tsx` | 90 | 长标题溢出才滚动 |
 | `src/i18n.ts` | 547 | 中英文案（218 key） |
 | `src/views/Speaker.tsx` | 510 | QAM 主壳 + 播放页 |
 | `src/views/qam/QamMore.tsx` | 379 | 更多页（折叠组） |
@@ -695,8 +702,8 @@ systemd-run --user --collect --unit=<name> <command>
 
 | 问题 | 影响 | 状态 |
 |---|---|---|
-| `status.codec` 为空 | 界面上不显示当前编码器 | 已定位：`audio-gateway` profile 下 `focus.get_active_profile()` 拿不到信息，`_read_codec` 静默失败 |
-| 截图仍是 v3.8.0 拍的 | README 里 5 张图可见已修的 bug | `docs/screenshots/README.md` 已逐张标注说明 |
+| 截图仍是 v3.8.0 拍的 | README 里 5 张图可见已修的 bug | 需真机重拍 |
+| D-Bus 信号替代轮询 | 仍是 2s/8s 轮询 | 方案已明确，需真机确认信号格式 |
 
 ### 9.2 环境限制（非 bug）
 
@@ -835,6 +842,7 @@ pw-dump | grep -oE "bluez_input\.[0-9A-F_]+"
 
 | 版本 | 要点 |
 |---|---|
+| 3.9.0 | 零轮询、4 分页、一键修复、主卡重设计、拆 main.py |
 | 3.8.8 | 5 个真机 bug（live 检测、时长单位、哨兵值、曲目判定、错误翻译） |
 | 3.8.3 | 删全屏页，全部并入 QAM；3 个预设 RPC 的 `KeyError` |
 | 3.8.2 | `wpctl status` 的 Video 区块被当成音频设备 |
