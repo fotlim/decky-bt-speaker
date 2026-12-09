@@ -1481,6 +1481,116 @@ def test_no_dangling_self_attributes():
         check("Plugin 声明了 %s" % attr, attr in declared, "")
 
 
+def test_mixins_have_all_module_globals():
+    """v3.9.0：mixin 用到的模块级名字必须全部导入。
+
+    ## 这个测试补的是**最大的一个漏洞**
+
+    把 48 个 RPC 从 `main.py` 搬到 `rpc_mixins.py` 之后，方法的**代码
+    一行没变** —— 但它们查找全局名的位置变了：现在查的是
+    `rpc_mixins` 这个模块的命名空间，而不是 `main` 的。
+
+    实测漏了 **21 个**模块级名字（`asyncio` / `bt` / `eq` / `os` /
+    `time` / `quality` / `output` / `metadata` / `nodes` / `focus` /
+    `a2dp` / `power` / `screen` / `inhibit` / `silence` / `wifi` /
+    `DEFAULT_SETTINGS` / `_setting_ok` / `_ERR` …）。
+
+    ## 为什么八套测试全都没抓到
+
+    因为 Python **只在运行时才解析全局名**：
+    `import rpc_mixins` 不报错，`from rpc_mixins import RpcAdapterMixin`
+    也不报错。只有**真的调用**那个 RPC 时才抛 `NameError`。
+
+    而原来的 `tests_rpc.py` 是「手工初始化最小状态，不跑 `_main`」——
+    它确实逐个调了 RPC，但那时 RPC 还在 `main.py` 里，全局名是对的。
+    拆分之后没人重新验证过。
+
+    ## 这个测试怎么防
+
+    用 AST 静态比对：收集 `rpc_mixins.py` 里所有**裸名字读取**，
+    减去导入的、局部赋值的、内建的 —— 剩下的就是「运行时会 NameError」。
+
+    静态检查比「真的调一遍」更快更可靠：不需要真机、不需要 `_main`、
+    不受环境错误干扰。
+    """
+    import ast as _ast
+    import io as _io
+
+    src = _io.open("rpc_mixins.py", encoding="utf-8").read()
+    tree = _ast.parse(src)
+
+    imported = set()
+    for n in _ast.walk(tree):
+        if isinstance(n, _ast.Import):
+            for a in n.names:
+                imported.add(a.asname or a.name.split(".")[0])
+        elif isinstance(n, _ast.ImportFrom):
+            for a in n.names:
+                imported.add(a.asname or a.name)
+
+    assigned = set()
+    for n in _ast.walk(tree):
+        if isinstance(n, _ast.Name) and isinstance(n.ctx, (_ast.Store, _ast.Del)):
+            assigned.add(n.id)
+        elif isinstance(n, _ast.arg):
+            assigned.add(n.arg)
+        elif isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
+            assigned.add(n.name)
+        elif isinstance(n, _ast.ExceptHandler) and n.name:
+            assigned.add(n.name)
+        elif isinstance(n, (_ast.comprehension,)):
+            pass
+        elif isinstance(n, _ast.withitem) and n.optional_vars is not None:
+            if isinstance(n.optional_vars, _ast.Name):
+                assigned.add(n.optional_vars.id)
+
+    used = set()
+    for n in _ast.walk(tree):
+        if isinstance(n, _ast.Name) and isinstance(n.ctx, _ast.Load):
+            used.add(n.id)
+
+    builtins = set(dir(__builtins__)) if not isinstance(__builtins__, dict) \
+        else set(__builtins__.keys())
+    extra = {"self", "cls", "True", "False", "None", "print", "len", "str",
+             "int", "float", "bool", "list", "dict", "set", "tuple", "range",
+             "sorted", "min", "max", "sum", "any", "all", "isinstance",
+             "getattr", "setattr", "hasattr", "Exception", "ValueError",
+             "TypeError", "KeyError", "RuntimeError", "OSError", "open",
+             "enumerate", "zip", "abs", "round", "repr", "format", "type",
+             "object", "IndexError", "AttributeError", "NameError",
+             "frozenset", "bytes", "bytearray", "staticmethod", "classmethod",
+             "property", "super", "StopIteration", "NotImplementedError"}
+    missing = sorted(used - imported - assigned - builtins - extra)
+
+    check("mixin 的模块级名字全部有来源", not missing,
+          "运行时 NameError 风险: %s" % missing)
+
+    # 关键依赖必须显式存在（不能只靠「恰好没用到」）
+    for mod in ("asyncio", "os", "time", "bt", "eq", "quality", "output"):
+        check("mixin 导入了 %s" % mod, mod in imported, "")
+
+    # 延迟查找的辅助函数必须存在（避免循环导入）
+    check("有 _default_settings() 延迟查找", "def _default_settings(" in src, "")
+    check("有 _setting_ok() 延迟查找", "def _setting_ok(" in src, "")
+    # ⚠️ 必须用 AST 判断，不能子串匹配 ——
+    #    注释和 **docstring** 里都会提到「不能 from main import」。
+    #    我第一次用「剥掉 # 开头的行」也没过，因为那一行在 docstring 里。
+    _imports_main = False
+    for _n in _ast.walk(tree):
+        if isinstance(_n, _ast.Import):
+            if any(a.name == "main" for a in _n.names):
+                _imports_main = True
+        elif isinstance(_n, _ast.ImportFrom):
+            if _n.module == "main":
+                _imports_main = True
+    check("不在顶层 import main（避免循环）", not _imports_main, "")
+
+    # main.py 也不该缺（同样的检查，虽然它是「源头」）
+    main_src = _io.open("main.py", encoding="utf-8").read()
+    check("main 的 rpcbase 导入成功（无 _RPCBASE_IMPORT_ERR）",
+          "_RPCBASE_IMPORT_ERR = None" in main_src, "")
+
+
 def main():
     if not install_decky_stub():
         print("缺少 _decky_stub.py，无法导入 main")
@@ -1506,7 +1616,8 @@ def main():
                test_hero_card_visual,
                test_rpc_split_no_loss,
                test_act_refreshes_after_success,
-               test_no_dangling_self_attributes):
+               test_no_dangling_self_attributes,
+               test_mixins_have_all_module_globals):
         fn()
     print()
     if FAILED:

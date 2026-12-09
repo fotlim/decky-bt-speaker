@@ -25,10 +25,125 @@ mixin 的好处是：**方法体一行不改**（`self.xxx` 全部照旧），
 
 ⚠️ 新增 RPC 时：按领域加到对应的 mixin 里，不要往 `Plugin` 里塞。
 """
-from rpcbase import safe as _safe
+import asyncio
+import os
+import time
+
+from rpcbase import safe as _safe, _ERR
+
+# ⚠️⚠️ v3.9.0：这些模块级名字必须**显式导入**。
+#
+# 拆分前，所有 RPC 都住在 `main.py` 里，直接读 `main` 的模块全局
+# （`bt` / `eq` / `asyncio` / `DEFAULT_SETTINGS` …）。搬进 mixin 之后，
+# 方法的**代码没变**，但它们查找全局名的位置变了 —— 现在查的是
+# `rpc_mixins` 这个模块的全局命名空间。
+#
+# Python 只在**运行时**才解析全局名，所以 `import rpc_mixins` 不会报错，
+# 但任何 RPC 一被调用就抛 `NameError`。这是拆分时最容易漏的一环，
+# 而且**八套测试全部通过** —— 因为它们大多不真的调 RPC。
+#
+# 下面用 try/except 保持「可选模块」的语义：某个领域模块缺失时
+# 插件仍要能起来（只是对应功能报错），不能整体 import 失败。
+try:
+    import bt  # type: ignore
+except Exception:  # noqa: BLE001
+    bt = None
+
+try:
+    import eq  # type: ignore
+except Exception:  # noqa: BLE001
+    eq = None
+
+try:
+    import quality  # type: ignore
+except Exception:  # noqa: BLE001
+    quality = None
+
+try:
+    import output  # type: ignore
+except Exception:  # noqa: BLE001
+    output = None
+
+try:
+    import metadata  # type: ignore
+except Exception:  # noqa: BLE001
+    metadata = None
+
+try:
+    import nodes  # type: ignore
+except Exception:  # noqa: BLE001
+    nodes = None
+
+try:
+    import focus  # type: ignore
+except Exception:  # noqa: BLE001
+    focus = None
+
+try:
+    import a2dp  # type: ignore
+except Exception:  # noqa: BLE001
+    a2dp = None
+
+try:
+    import power  # type: ignore
+except Exception:  # noqa: BLE001
+    power = None
+
+try:
+    import screen  # type: ignore
+except Exception:  # noqa: BLE001
+    screen = None
+
+try:
+    import inhibit  # type: ignore
+except Exception:  # noqa: BLE001
+    inhibit = None
+
+try:
+    import silence  # type: ignore
+except Exception:  # noqa: BLE001
+    silence = None
+
+try:
+    import wifi  # type: ignore
+except Exception:  # noqa: BLE001
+    wifi = None
+
+# `DEFAULT_SETTINGS` 和 `_setting_ok` 住在 main.py 里。
+#
+# ⚠️ 不能在模块顶层 `from main import DEFAULT_SETTINGS` —— 那是循环导入
+# （main 要 import rpc_mixins 才能定义 Plugin 的基类）。
+# 所以这里用**延迟查找**：真的被调用时才去 main 里取。
+# 见 `_default_settings()` 和 `_setting_ok()`。
 
 __all__ = ["RpcAdapterMixin", "RpcDeviceMixin", "RpcAudioMixin",
            "RpcPowerMixin", "RpcDiagMixin"]
+
+
+def _default_settings():
+    """延迟取 `main.DEFAULT_SETTINGS`（避免循环导入）。
+
+    为什么不在顶层 import：`main.py` 要先 `import rpc_mixins` 才能定义
+    `Plugin` 的基类，反过来 `rpc_mixins` 再 `from main import ...` 就是
+    循环。Python 对循环导入的处理很脆（取决于导入顺序），实测直接
+    `NameError`。
+    """
+    import sys
+    m = sys.modules.get("main")
+    if m is None:
+        return {}
+    return getattr(m, "DEFAULT_SETTINGS", {})
+
+
+def _setting_ok(key, value, default):
+    """延迟转调 `main._setting_ok`（避免循环导入）。"""
+    import sys
+    m = sys.modules.get("main")
+    fn = getattr(m, "_setting_ok", None) if m is not None else None
+    if fn is None:
+        # main 还没加载完：退化成「接受任意值」
+        return value
+    return fn(key, value, default)
 
 
 class RpcAdapterMixin:
@@ -321,10 +436,13 @@ class RpcAdapterMixin:
         直到下次重启才被 `_load_settings()` 清掉 —— 而 `status()` 还会
         把污染后的值原样回吐给前端，界面直接显示错乱。
         """
-        if key not in DEFAULT_SETTINGS:
+        # ⚠️ v3.9.0：用 `_default_settings()` 而不是直接读
+        # `DEFAULT_SETTINGS` —— 它住在 main.py 里，顶层 import 会循环。
+        defaults = _default_settings()
+        if key not in defaults:
             raise bt.BtError("Unknown setting: %s" % key)
 
-        default = DEFAULT_SETTINGS[key]
+        default = defaults[key]
         if not _setting_ok(key, value, default):
             raise bt.BtError(
                 "Invalid value for setting %s: %r (expected %s)"
