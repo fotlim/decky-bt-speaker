@@ -442,7 +442,22 @@ class Plugin(
             return
         self.bz = bt.BlueZ(self._log)
         self.wp = bt.Wp()
-        self.wpcfg = bt.WpConfig(self._log)
+        self.wpcfg = bt.WpConfig(self._log, bz=self.bz)
+        # ⚠️ v3.9.1 真机缺陷：配置文件不会自动更新。
+        #
+        # `apply()` 只在用户点「应用调优」时调，启动时不写。
+        # 于是老用户的配置永远停在安装当天的版本 ——
+        # 即使模板里已经修正了 `bluez5.roles`（去掉 hfp_ag）。
+        #
+        # 真机后果（用户报「deck 和 pc 握手成功一会就断开」）：
+        # 旧配置带 hfp_ag，Deck 同时尝试 HFP 和 A2DP，HFP 失败把
+        # A2DP 也拖下水（Device or resource busy），最后 Reason.Local 断开。
+        try:
+            if self.wpcfg.ensure_current():
+                self._log("WirePlumber config refreshed; restarting it so the new roles take effect")
+                await self.wpcfg.restart()
+        except Exception as e:  # noqa: BLE001
+            self._log("Failed to refresh the WirePlumber config on startup: %s" % e)
         self.foc = focus.Focus(self.wp, self._log) if focus is not None else None
         if silence is not None:
             self.guard = silence.SilenceGuard(self.settings.get("silence_disconnect", 0), self._log)

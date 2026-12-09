@@ -481,6 +481,111 @@ def test_wireplumber_restart_rebuilds_a2dp():
           "缺少实测记录，后来人会把重建逻辑删掉")
 
 
+def test_wireplumber_config_self_heals():
+    """v3.9.1 真机缺陷：配置模板改了，旧文件永远不更新。
+
+    ## 用户报的现象
+
+    「deck 和 pc 握手成功一会就断开了」
+
+    ## 真机日志（决定性证据）
+
+        [CHG] Device ... Connected: yes
+            ↓ 4 秒
+        [SIGNAL] BREDR.Disconnected - org.bluez.Reason.Local
+        Connection terminated by local host
+
+    `Reason.Local` = **本地主机主动断开**，而且每次都在连接后 4 秒。
+
+    BlueZ 侧日志：
+
+        Unable to get io data for Hands-Free Voice gateway:
+            getpeername: Transport endpoint is not connected (107)
+        a2dp_select_capabilities() Unable to select SEP
+        btd_service_connect() a2dp-source profile connect failed:
+            Device or resource busy
+
+    读作：Deck 同时尝试建立 HFP（通话）和 A2DP（音乐）两条链路，
+    HFP 失败后把 A2DP 也拖下水，最后本地主动断开。
+
+    ## 根因
+
+    模板里写的是（已经修对了）：
+
+        bluez5.roles = "[ a2dp_sink a2dp_source ]"
+
+    但 Deck 上的**实际文件**是（旧版）：
+
+        bluez5.roles = "[ a2dp_sink a2dp_source hfp_ag ]"
+
+    `apply()` 只在用户点「应用调优」时才调，**启动时不写**。
+    所以老用户的配置文件永远停在安装当天的版本 —— 模板修了也没用。
+
+    ## 修复
+
+    `ensure_current()` 在启动时比对现有文件与当前模板，不一致就重写，
+    返回 True 让调用方重启 WirePlumber。
+
+    ## 为什么这个 bug 值得记
+
+    它跨了两层：**模板层是对的，部署层是陈旧的**。
+    只看代码会认为「配置已经写对了」，只有去真机读文件才能发现。
+    这类「代码对、现场错」的缺陷，单元测试和代码审查都抓不到。
+    """
+    print("WirePlumber 配置自愈")
+
+    src = io.open("bt.py", encoding="utf-8").read()
+    main_src = io.open("main.py", encoding="utf-8").read()
+
+    # ---- 1. 模板里不能有 hfp_ag ----
+    i = src.find("WP_CONF_TEMPLATE")
+    j = src.find('"""', src.find('"""', i) + 3)
+    tpl = src[i:j]
+    # 只看实际生效的赋值行（排除注释）
+    active_lines = [ln for ln in tpl.splitlines()
+                    if ln.strip().startswith("bluez5.roles")]
+    check("模板里有 bluez5.roles 赋值", len(active_lines) == 1,
+          "找到 %d 条" % len(active_lines))
+    if active_lines:
+        line = active_lines[0]
+        check("模板的 roles 不含 hfp_ag",
+              "hfp_ag" not in line,
+              "带 hfp_ag 会让 HFP 拖垮 A2DP：%s" % line.strip())
+        check("模板的 roles 含 a2dp_sink",
+              "a2dp_sink" in line, line.strip())
+        # 必须是字符串形式（数组会被 WirePlumber 整条跳过）
+        check("roles 是字符串形式（不是数组）",
+              line.strip().endswith(']"') or '"[ ' in line,
+              "数组形式会被 wp-json-utils 整条跳过")
+
+    # ---- 2. 有 ensure_current 方法 ----
+    check("有 ensure_current 方法",
+          "def ensure_current(self)" in src, "")
+    i2 = src.find("def ensure_current(self)")
+    j2 = src.find("    def ", i2 + 20)
+    ec = src[i2:j2 if j2 > 0 else len(src)]
+    check("ensure_current 比对了文件内容",
+          "have == want" in ec or "have !=" in ec, "")
+    check("ensure_current 不一致时重写",
+          "self.apply()" in ec, "")
+
+    # ---- 3. 启动时调用了它 ----
+    check("启动流程调用了 ensure_current",
+          "ensure_current()" in main_src,
+          "定义了但没调用（坑 30）")
+    # 且调用后要重启
+    k = main_src.find("ensure_current()")
+    tail = main_src[k:k + 500]
+    check("配置被改后会重启 WirePlumber",
+          "wpcfg.restart()" in tail,
+          "重写了配置但不重启 = 没生效")
+
+    # ---- 4. 真机日志证据记录在代码里 ----
+    check("代码里记录了 Reason.Local 现象",
+          "Reason.Local" in src or "Reason.Local" in main_src,
+          "缺少真机证据，后来人会以为这逻辑多余")
+
+
 def main():
     print("=" * 60)
     print("电源事件与卸载链路")
@@ -494,6 +599,8 @@ def main():
     test_unavailable_reason_is_reported()
     test_unload_restores_discoverable_timeout()
     test_wireplumber_restart_rebuilds_a2dp()
+    print()
+    test_wireplumber_config_self_heals()
 
     print()
     if FAILED:

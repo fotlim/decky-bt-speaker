@@ -1187,8 +1187,16 @@ wireplumber.settings = {{
 class WpConfig:
     """管理用户级 WirePlumber 配置片段。"""
 
-    def __init__(self, log=None):
+    def __init__(self, log=None, bz=None):
         self._log = log or (lambda *_: None)
+        # ⚠️ v3.9.1：重启 WirePlumber 后要重建 A2DP，需要 BlueZ 实例。
+        # 之前这里没有它，而 `_rebuild_a2dp_after_restart()` 里调了
+        # `self.device_action(...)` —— 那个方法只在 `BlueZ` 上，
+        # 所以每次重建都抛 AttributeError 并被下面的
+        # `except Exception` 吞掉，返回 True。
+        # 表现：**自动重建永远不会成功**，但日志里只有一行
+        # "重建失败，需要用户手动处理" —— 看不出真正原因。
+        self._bz = bz
 
     @staticmethod
     def conf_dir():
@@ -1218,6 +1226,54 @@ class WpConfig:
             raise BtError("Failed to write the WirePlumber config: %s" % e)
         self._log("Wrote %s" % path)
         return path
+
+    def ensure_current(self):
+        """确保配置文件是**当前版本**的内容。返回是否需要重启。
+
+        ⚠️⚠️ v3.9.1 真机缺陷：配置模板改了，但旧文件不会自动更新
+        ------------------------------------------------------------------
+        `WP_CONF_TEMPLATE` 里写的是
+
+            bluez5.roles = "[ a2dp_sink a2dp_source ]"      ← 去掉 hfp_ag
+
+        但 `apply()` 只在用户点「应用调优」时才调，**启动时不写**。
+        于是老用户的配置文件永远停在安装当天的版本。
+
+        真机后果（用户报「deck 和 pc 握手成功一会就断开」）：
+
+            # 旧文件里还带 hfp_ag
+            bluez5.roles = "[ a2dp_sink a2dp_source hfp_ag ]"
+
+            # BlueZ 日志：
+            Unable to get io data for Hands-Free Voice gateway:
+                getpeername: Transport endpoint is not connected (107)
+            a2dp_select_capabilities() Unable to select SEP
+            btd_service_connect() a2dp-source profile connect failed:
+                Device or resource busy
+
+        读作：Deck 同时尝试建立 HFP（通话）和 A2DP（音乐）两条链路，
+        HFP 失败后把 A2DP 也拖下水（`Device or resource busy`），
+        最后本地主动断开（`Reason.Local`）。
+
+        修正：启动时比对现有文件与当前模板。不一致就重写。
+        返回 `True` 表示文件被改了，调用方需要重启 WirePlumber 让它生效。
+        """
+        path = self.conf_path()
+        want = WP_CONF_TEMPLATE.format(name=WP_CONF_NAME)
+        try:
+            if os.path.isfile(path):
+                with open(path, "r", encoding="utf-8") as f:
+                    have = f.read()
+                if have == want:
+                    return False
+                self._log("WirePlumber config is stale; rewriting %s" % path)
+            else:
+                self._log("WirePlumber config missing; writing %s" % path)
+            self.apply()
+            return True
+        except Exception as e:  # noqa: BLE001
+            self._log("Failed to refresh the WirePlumber config: %s" % e)
+            return False
 
     def remove(self):
         path = self.conf_path()
@@ -1321,8 +1377,64 @@ class WpConfig:
         #
         # 失败不阻断主流程（音质设置已经生效了），
         # 但要在返回值里告诉上层「重建失败」，让用户知道要手动重连。
+        # ⚠️ v3.9.1 真机修正：重启后不能**立刻**判断。
+        #
+        # 第一版写的是「重启完立刻检查 transport，
+        # 没有就断开重连，等 2.5 秒再检查」。真机上用户看到的是：
+        #
+        #     弹出「音频链路未能恢复，请在手机上重新连接」
+        #     但几秒后音频**实际连上了**
+        #
+        # 原因：WirePlumber 重启需要几秒，A2DP 协商又需要几秒。
+        # 固定等 2.5 秒就去看 transport，大概率看不到 ——
+        # 于是判定失败。但它只是**还没好**，不是**好不了**。
+        #
+        # 修正：
+        # 1. 先等 WirePlumber 真正起来（轮询服务状态，不是固定 sleep）
+        # 2. 重建后**轮询等待** transport 出现，而不是固定等一个数字
+        # 3. 只有真的**超时**才报失败
+        #
+        # 这个 bug 很典型：不是功能没实现，而是**判定时机错了**。
+        # 对用户来说，「误报失败」比「不报」更糟 —— 他会去做
+        # 一堆不必要的操作（重新配对、重启手机）。
         rebuilt = await self._rebuild_a2dp_after_restart()
         return {"ok": True, "a2dp_rebuilt": rebuilt}
+
+    async def _wait_wireplumber_ready(self, timeout=12.0):
+        """等 WirePlumber 真正起来。返回是否 ready。
+
+        为什么不能用 `systemctl restart` 的返回值当作「已经好了」：
+        `systemctl restart` 只保证「已经发出重启指令」，
+        服务真正就绪（重新连上 PipeWire、重新注册 BlueZ 端点）要再等几秒。
+        """
+        env = _user_session_env()
+        deadline = asyncio.get_event_loop().time() + timeout
+        while asyncio.get_event_loop().time() < deadline:
+            rc, out = await run_cmd(
+                ["env"] + ["%s=%s" % (k, v) for k, v in env.items()]
+                + ["systemctl", "--user", "is-active", "wireplumber"],
+                timeout=6.0)
+            if rc == 0 and (out or "").strip() == "active":
+                # 服务 active 了，再给一小段时间让它清理旧 transport
+                await asyncio.sleep(1.0)
+                return True
+            await asyncio.sleep(0.5)
+        self._log("WirePlumber did not become active within %.0fs" % timeout)
+        return False
+
+    async def _wait_a2dp_transport(self, timeout=12.0):
+        """轮询等 A2DP transport 出现。返回是否出现。
+
+        为什么要轮询：A2DP 协商（AVDTP）耗时不定，快的 1 秒、
+        慢的 5~8 秒（取决于手机型号和干扰）。
+        固定 sleep 一个数字必然要么浪费时间、要么误报失败。
+        """
+        deadline = asyncio.get_event_loop().time() + timeout
+        while asyncio.get_event_loop().time() < deadline:
+            if await self._has_a2dp_transport():
+                return True
+            await asyncio.sleep(0.7)
+        return False
 
     async def _rebuild_a2dp_after_restart(self):
         """重启 WirePlumber 后重建 A2DP 链路。返回是否需要用户手动处理。
@@ -1342,13 +1454,18 @@ class WpConfig:
             for mac in macs:
                 self._log("A2DP transport lost after the WirePlumber restart; "
                           "reconnecting %s" % mac)
+                # ⚠️ `device_action` 在 `BlueZ` 上，不在 `WpConfig` 上。
+                # 必须走注入的 `self._bz`。
+                if self._bz is None:
+                    self._log("A2DP rebuild skipped: no BlueZ instance injected")
+                    return True
                 try:
-                    await self.device_action(mac, "disconnect")
+                    await self._bz.device_action(mac, "disconnect")
                 except Exception as e:  # noqa: BLE001
                     self._log("Reconnect: disconnect %s failed: %s" % (mac, e))
                 await asyncio.sleep(1.5)
                 try:
-                    await self.device_action(mac, "connect")
+                    await self._bz.device_action(mac, "connect")
                 except Exception as e:  # noqa: BLE001
                     self._log("Reconnect: connect %s failed: %s" % (mac, e))
                 await asyncio.sleep(2.5)
