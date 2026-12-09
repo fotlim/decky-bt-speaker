@@ -705,7 +705,37 @@ class Plugin(
                 await self.bz.stop_agent(quick=True)
             except Exception:
                 pass
-        # 注意：这里**不**做系统配置还原，也不断开已连接设备。
+
+        # 4. 还原 `DiscoverableTimeout`（v3.9.0 补上的）
+        #
+        # ⚠️ 这是**唯一**一项卸载时必须还原的系统配置，理由是它是插件
+        # 主动改坏的，而且后果对用户可见。
+        #
+        # `set_discoverable(True)` 为了「Deck 一直能被手机搜到」，会把
+        # `DiscoverableTimeout` 从 BlueZ 的出厂默认 180 秒改成 `0`
+        # （永不过期）。如果卸载时不还回去，Deck 会**一直广播自己** ——
+        # 用户卸载了插件，却发现周围任何设备都还能搜到并连上来，会以为
+        # 「我没卸载干净」。
+        #
+        # 为什么其他配置不还原：那些（roles 收窄 / hw-volume /
+        # autoswitch）只影响易用性，删不删都改变不了「Deck 能不能当
+        # 音箱」—— 那是 SteamOS 自带的 a2dp_sink 角色决定的。而这一项
+        # 是我们把系统的「默认会停」改成了「永不停止」，属于副作用外溢。
+        #
+        # 为什么只还原超时、不断开设备：用户可能正戴着蓝牙耳机听歌，
+        # 或者正用手机当音箱。适配器是系统的，我们只还回自己改过的那一项。
+        if self.bz is not None and self.settings.get("discoverable", True):
+            try:
+                ok = await asyncio.wait_for(
+                    self.bz.reset_discoverable_timeout(), timeout=1.0)
+                self._log("Restored DiscoverableTimeout to the default: %s" % ok)
+            except Exception as e:  # noqa: BLE001
+                # 失败不影响卸载 —— 用户要的是「插件没了」，不是
+                # 「卸载因为还原失败而卡住」。
+                self._log("Failed to restore DiscoverableTimeout: %s" % e)
+
+        # 注意：除了上面那一项，这里**不**做其他系统配置还原，
+        # 也不断开已连接设备。
         #
         # 曾经尝试过「卸载时删配置 + 断开设备」，后来查证发现方向是错的：
         # SteamOS 3.7+ 的 WirePlumber 默认 bluez5.roles 就含 a2dp_sink，

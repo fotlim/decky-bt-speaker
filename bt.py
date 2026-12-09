@@ -223,11 +223,6 @@ class BlueZ:
         self._show_cache = (0.0, None)
         return True
 
-    async def set_pairable(self, on):
-        await self._ctl("pairable", "on" if on else "off")
-        self._show_cache = (0.0, None)
-        return True
-
     async def reset_discoverable_timeout(self, seconds=180):
         """把 `DiscoverableTimeout` 还原成 BlueZ 的出厂默认值（180 秒）。
 

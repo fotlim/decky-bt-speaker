@@ -45,24 +45,6 @@ class Focus:
     def mode_label(mode):
         return MODE_LABELS.get(mode, mode)
 
-    # -- 与游戏共存：把外部源也接到默认 sink -----------------------------
-    async def ensure_linked(self, source_id, sink_id):
-        """确保外部源被连到默认 sink（PipeWire 一般会自动连，这里只做兜底）。
-
-        用 `pw-link` 建立链接。已存在则跳过。
-        """
-        if not which("pw-link"):
-            return False
-        try:
-            rc, out = await run_cmd(["pw-link", "-l"], timeout=5.0)
-            if rc == 0 and out:
-                # 输出形如 "  61.bluez_input...:capture_FL | 48.Speaker:playback_FL"
-                if re.search(r"bluez_input", out, re.I):
-                    return True
-        except BtError:
-            return False
-        return False
-
     # -- 蓝牙自动切换耳机模式的开关 --------------------------------------
     async def set_autoswitch(self, enabled):
         """`bluetooth.autoswitch-to-headset-profile`：有人开麦时是否切到通话模式。

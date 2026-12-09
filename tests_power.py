@@ -284,6 +284,108 @@ def test_unavailable_reason_is_reported():
         check("有 bluetoothctl 时原因为空", reason == "", "")
 
 
+def test_unload_restores_discoverable_timeout():
+    """v3.9.0：卸载时必须把 `DiscoverableTimeout` 还回去。
+
+    ## 这个 bug 是真的
+
+    `set_discoverable(True)` 为了「Deck 一直能被手机搜到」，会把
+    `DiscoverableTimeout` 从 BlueZ 出厂默认的 180 秒改成 `0`
+    （永不过期）。而 `_do_unload()` 原来明确写着「这里不做系统配置还原」。
+
+    于是：用户卸载了插件，Deck 却**一直广播自己** —— 周围任何设备都
+    还能搜到并连上来。用户会以为「我没卸载干净」。
+
+    `bt.reset_discoverable_timeout()` 早就写好了（连注释都写着「插件
+    卸载时如果不还回去……」），但**从来没有被调用过**。
+
+    ## 断言口径
+
+    不是「源码里出现了 reset_discoverable_timeout 这个词」—— 那种断言
+    在函数定义处就能通过（这个项目踩过，见 WORKING.md 坑 26）。
+
+    这里用**假对象记录调用**：替换 `p.bz`，看卸载流程有没有真的调它。
+    """
+    print("卸载还原 DiscoverableTimeout")
+
+    if "main" not in sys.modules:
+        print("  SKIP  main 未加载")
+        return
+    main = sys.modules["main"]
+
+    class _FakeBz:
+        def __init__(self):
+            self.reset_called = 0
+            self.disconnected = 0
+
+        async def reset_discoverable_timeout(self, seconds=180):
+            self.reset_called += 1
+            return True
+
+        async def stop_agent(self, quick=False):
+            return True
+
+        async def disconnect_all(self):
+            self.disconnected += 1
+
+    async def _run():
+        p = main.Plugin()
+        await asyncio.wait_for(p._main(), timeout=30)
+        fake = _FakeBz()
+        p.bz = fake
+        p.settings["discoverable"] = True
+        await asyncio.wait_for(p._unload(), timeout=30)
+        return fake
+
+    try:
+        fake = asyncio.run(_run())
+    except Exception as e:  # noqa: BLE001
+        check("卸载还原不抛异常", False, "%s: %s" % (type(e).__name__, e))
+        return
+
+    check("卸载时调用了 reset_discoverable_timeout",
+          fake.reset_called >= 1, "调用次数 %d" % fake.reset_called)
+    # 只还原超时，**不能**断开用户自己的设备
+    check("卸载时没有断开已连接设备",
+          fake.disconnected == 0, "disconnect_all 被调 %d 次" % fake.disconnected)
+
+    # 用户主动关掉 discoverable 时，我们没改过这个属性，就不该去动它
+    async def _run_off():
+        p = main.Plugin()
+        await asyncio.wait_for(p._main(), timeout=30)
+        fake = _FakeBz()
+        p.bz = fake
+        p.settings["discoverable"] = False
+        await asyncio.wait_for(p._unload(), timeout=30)
+        return fake
+
+    try:
+        fake_off = asyncio.run(_run_off())
+        check("没开过可发现时不还原（不该多管闲事）",
+              fake_off.reset_called == 0, "调用了 %d 次" % fake_off.reset_called)
+    except Exception as e:  # noqa: BLE001
+        check("discoverable=False 时卸载不崩", False, "%s: %s" % (type(e).__name__, e))
+
+    # 还原失败也不能让卸载卡住
+    class _BrokenBz(_FakeBz):
+        async def reset_discoverable_timeout(self, seconds=180):
+            raise RuntimeError("busctl exploded")
+
+    async def _run_broken():
+        p = main.Plugin()
+        await asyncio.wait_for(p._main(), timeout=30)
+        p.bz = _BrokenBz()
+        p.settings["discoverable"] = True
+        await asyncio.wait_for(p._unload(), timeout=30)
+        return True
+
+    try:
+        asyncio.run(_run_broken())
+        check("还原失败不拖住卸载", True)
+    except Exception as e:  # noqa: BLE001
+        check("还原失败不拖住卸载", False, "%s: %s" % (type(e).__name__, e))
+
+
 def main():
     print("=" * 60)
     print("电源事件与卸载链路")
@@ -295,6 +397,7 @@ def main():
     test_unload_after_boot()
     print()
     test_unavailable_reason_is_reported()
+    test_unload_restores_discoverable_timeout()
 
     print()
     if FAILED:
