@@ -261,9 +261,25 @@ def test_wp_config():
             # 写成数组会被 WirePlumber 整条跳过（真机日志：
             # "skipping merge of bluez5.roles as JSON values are not
             #  compatible containers"），等于配置从未生效。
-            check("roles 用字符串格式（数组会被 WirePlumber 跳过）",
-                  'bluez5.roles = "[ a2dp_sink a2dp_source ]"' in text,
+            # ⚠️ v3.9.2 真机结论：只能写 `[ a2dp_sink ]`。
+            #
+            # 三组对照实验（2026-12-09，对端 = Windows PC）：
+            #   [ a2dp_sink ]                    -> Connection successful，稳定 30s+
+            #   [ a2dp_sink a2dp_source ]        -> br-connection-create-socket 失败
+            #   [ a2dp_sink a2dp_source hfp_ag ] -> br-connection-create-socket 失败
+            #
+            # 原因：双方都声明 Audio Source 时 AVDTP 协商出现角色歧义，
+            # BlueZ 报 `a2dp_select_capabilities() Unable to select SEP`。
+            check("roles 是单 a2dp_sink（带 a2dp_source 会连不上）",
+                  'bluez5.roles = "[ a2dp_sink ]"' in text,
                   [ln.strip() for ln in effective if "bluez5.roles =" in ln])
+            # 字符串格式：形如 `bluez5.roles = "[ ... ]"`。
+            # 数组形式 `bluez5.roles = [ ... ]` 会被 wp-json-utils 整条跳过。
+            role_lines = [ln.strip() for ln in effective if "bluez5.roles =" in ln]
+            check("roles 用字符串格式（数组会被 WirePlumber 跳过）",
+                  bool(role_lines) and all(ln.startswith('bluez5.roles = "[ ')
+                                           for ln in role_lines),
+                  role_lines)
             check("hw-volume 用字符串格式且只含 a2dp_source",
                   'bluez5.hw-volume = "[ a2dp_source ]"' in text,
                   [ln.strip() for ln in effective if "hw-volume =" in ln])

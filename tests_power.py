@@ -553,6 +553,22 @@ def test_wireplumber_config_self_heals():
               "带 hfp_ag 会让 HFP 拖垮 A2DP：%s" % line.strip())
         check("模板的 roles 含 a2dp_sink",
               "a2dp_sink" in line, line.strip())
+        # ⚠️ v3.9.2 真机结论：不能带 a2dp_source
+        #
+        # 三组对照实验（对端 = Windows PC）：
+        #   [ a2dp_sink ]                    -> Connection successful，连接稳定 30s+
+        #   [ a2dp_sink a2dp_source ]        -> br-connection-create-socket 失败
+        #   [ a2dp_sink a2dp_source hfp_ag ] -> br-connection-create-socket 失败
+        #
+        # 原因：双方都声明 Audio Source 时，AVDTP 协商出现角色歧义，
+        # BlueZ 报 `a2dp_select_capabilities() Unable to select SEP`。
+        check("模板的 roles 不含 a2dp_source",
+              "a2dp_source" not in line,
+              "带 a2dp_source 会导致角色歧义，连不上：%s" % line.strip())
+        # 只允许这一个值
+        check("roles 正好是 [ a2dp_sink ]",
+              line.strip() == 'bluez5.roles = "[ a2dp_sink ]"',
+              "实际：%s" % line.strip())
         # 必须是字符串形式（数组会被 WirePlumber 整条跳过）
         check("roles 是字符串形式（不是数组）",
               line.strip().endswith(']"') or '"[ ' in line,

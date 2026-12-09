@@ -1134,7 +1134,33 @@ monitor.bluez.properties = {{
   #   `audio-gateway`（双向网关）而不是干净的 `a2dp-sink`，
   #   真机表现就是「播放中爆音、突然没声音，暂停再播又正常」。
   #   类型必须与系统一致才能合并成功。
-  bluez5.roles = "[ a2dp_sink a2dp_source ]"
+  # ⚠️⚠️ v3.9.2 真机结论：**只能写 a2dp_sink，不能带 a2dp_source**
+  #
+  # 真机三组对照实验（2026-12-09，对端 = Windows PC）：
+  #
+  #     roles = "[ a2dp_sink ]"                    -> Connection successful
+  #                                                    transport=1  卡=1  连接稳定 30s+
+  #     roles = "[ a2dp_sink a2dp_source ]"         -> br-connection-create-socket 失败
+  #     roles = "[ a2dp_sink a2dp_source hfp_ag ]"  -> br-connection-create-socket 失败
+  #
+  # 差别就在多了 `a2dp_source`。原因：
+  #
+  # 当 Deck 同时声明「我能当信源」时，双方在 AVDTP 协商时会出现
+  # 角色歧义 —— 对端也是 Audio Source（PC 发送音频），两边都想当
+  # source，协商失败。真机 BlueZ 日志里就是：
+  #
+  #     a2dp_select_capabilities() Unable to select SEP
+  #     btd_service_connect() a2dp-source profile connect failed:
+  #         Device or resource busy
+  #
+  # 而且连上之后也会被本地主动断开（`Reason.Local`）。
+  #
+  # 只声明 sink 就很干净：Deck 只接收，不参与双向角色竞争。
+  #
+  # 代价：Deck 不能再把音频**发送给**蓝牙耳机（只能当音箱，
+  # 不能当音源）。但这正是插件的目标——「把 Steam Deck 变成蓝牙音箱」。
+  # 要用蓝牙耳机时，在插件里点「恢复默认」即可。
+  bluez5.roles = "[ a2dp_sink ]"
   # hw-volume only keeps a2dp_source (hardware volume when the Deck drives headphones).
   # hw-volume 只保留 a2dp_source（Deck 连耳机时用蓝牙硬件音量）。
   #
@@ -1234,7 +1260,7 @@ class WpConfig:
         ------------------------------------------------------------------
         `WP_CONF_TEMPLATE` 里写的是
 
-            bluez5.roles = "[ a2dp_sink a2dp_source ]"      ← 去掉 hfp_ag
+  bluez5.roles = "[ a2dp_sink ]"
 
         但 `apply()` 只在用户点「应用调优」时才调，**启动时不写**。
         于是老用户的配置文件永远停在安装当天的版本。
@@ -1242,7 +1268,7 @@ class WpConfig:
         真机后果（用户报「deck 和 pc 握手成功一会就断开」）：
 
             # 旧文件里还带 hfp_ag
-            bluez5.roles = "[ a2dp_sink a2dp_source hfp_ag ]"
+  bluez5.roles = "[ a2dp_sink a2dp_source hfp_ag ]"
 
             # BlueZ 日志：
             Unable to get io data for Hands-Free Voice gateway:
