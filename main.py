@@ -299,6 +299,9 @@ class Plugin(
     # v3.9.0：BlueZ 信号订阅。两者都为 None 时表示「退回轮询」。
     signal_cache = None         # btcache.StateCache（信号驱动的状态快照）
     signal_watcher = None       # btsignal.SignalWatcher（后台订阅线程）
+    # v3.9.0：功能不可用的原因（空串 = 一切正常）。
+    # 目前只有 "bluetoothctl" 一种，但留成字符串便于以后扩展。
+    _unavailable_reason = ""
     _keep_task = None
     _last_manual_volume = 0.0   # 用户最后一次手动调音量的时间戳（0 = 从未调过）
     _auto_gain_done = False     # 本次音源会话是否已自动增益过
@@ -458,6 +461,14 @@ class Plugin(
 
         if not bt.BlueZ.available():
             self._log("Warning: bluetoothctl is not available; Bluetooth features are disabled")
+            # ⚠️ v3.9.0：记下「为什么功能不可用」，让 status() 能如实报告。
+            #
+            # 原来只是 return，前端看到的是「适配器关着、没有设备」——
+            # 用户会以为是自己没开蓝牙，而真实原因是插件找不到
+            # `bluetoothctl`（PATH 不全、系统更新换了路径、权限问题）。
+            #
+            # 这两个字段是「诊断信息」，不影响任何功能逻辑。
+            self._unavailable_reason = "bluetoothctl"
             return
 
         # 恢复上次的设备名

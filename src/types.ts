@@ -291,6 +291,17 @@ export interface SpeakerStatus {
   adapter: AdapterInfo | null;
   rfkill: RfkillInfo;
   agent_registered: boolean;
+  /**
+   * 功能不可用的原因（v3.9.0）。
+   *
+   * 空串或缺失 = 一切正常。
+   * `"bluetoothctl"` = 系统里找不到 `bluetoothctl`，蓝牙功能整体禁用。
+   *
+   * 为什么需要它：原来这种情况只是 `_main()` 里 `return`，
+   * 前端看到的是「适配器关着、没有设备」—— 用户会以为是自己没开蓝牙，
+   * 而真实原因是插件找不到那个命令行工具（PATH 不全、系统更新换了路径）。
+   */
+  unavailable_reason?: string;
   volume: VolumeInfo;
   sink: string;
   live: LiveSource | null;

@@ -346,6 +346,10 @@ class RpcAdapterMixin:
             },
             "connected": details,
             "paired": paired,
+            # v3.9.0：如实报告「为什么不可用」。
+            # 空串 = 正常；非空 = 缺少某个依赖（如 bluetoothctl）。
+            # 前端据此显示具体原因，而不是笼统的「适配器关着」。
+            "unavailable_reason": getattr(self, "_unavailable_reason", ""),
             "agent": self.bz.agent_alive(),
             "agent_registered": self.bz.agent_registered(),
             "settings": self.settings,

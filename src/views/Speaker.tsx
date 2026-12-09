@@ -318,6 +318,24 @@ export function Speaker() {
         </div>
       </div>
 
+      {/* v3.9.0：依赖缺失提示。
+          ⚠️ 必须排在 error 之前 —— 它比普通错误更根本：
+          整个蓝牙功能都没起来，不是某次操作失败。
+
+          原来这种情况后端只是 `_main()` 里 return，前端看到的是
+          「适配器关着、没有设备」—— 用户会以为是自己没开蓝牙，
+          而真实原因是插件找不到 `bluetoothctl`。
+          说清楚原因，用户才知道该查什么。 */}
+      {state?.unavailable_reason && (
+        <div style={{
+          margin: "4px 0 6px", padding: "8px 10px", borderRadius: RADIUS.sm,
+          background: TONES.warn.bg, border: `1px solid ${TONES.warn.border}`,
+          fontSize: FONT.caption, color: COLORS.text, lineHeight: 1.5,
+        }}>
+          {t("unavail." + state.unavailable_reason)}
+        </div>
+      )}
+
       {error && (
         <ErrorBar
           text={error}
