@@ -567,8 +567,13 @@ def test_output():
     check("指定 sink 时含名字", "alsa_output.speaker" in named and "bluez_output.headset" in named)
 
     off = output.build_combine_conf(False)
-    check("关闭时不含模块加载", "libpipewire-module-combine-stream" not in off)
-    check("关闭时标注已关闭", "off" in off.lower() or "Off" in off)
+    # ⚠️ v3.9.3：关闭时返回 None（表示「不应存在这个文件」）。
+    #
+    # 旧行为是返回一个**全是注释**的文本，而 PipeWire 对这种
+    # 文件会报 `无效的参数`（真机日志：70-bt-speaker-combine.conf）。
+    check("关闭时返回 None（而非只有注释的文本）", off is None, repr(off)[:40])
+    check("关闭时不会残留无效配置",
+          off is None, "只有注释的文件会让 PipeWire 报错")
 
     # 配置生命周期
     old = os.environ.get("XDG_CONFIG_HOME")
@@ -2252,6 +2257,78 @@ def test_transport_summarize_boundaries():
 
 
 
+def test_combine_conf_is_absent_when_disabled():
+    """v3.9.3 真机缺陷：「只有注释」的配置文件会让 PipeWire 报错。
+
+    真机日志：
+
+        pipewire: pw.conf: error loading config
+            '.../pipewire.conf.d/70-bt-speaker-combine.conf': 无效的参数
+
+    多输出同步功能**关闭**时，`build_combine_conf(False)` 仍然返回一个
+    **全是注释**的文本，`apply()` 把它写进了 `pipewire.conf.d/`。
+
+    PipeWire 的 SPA-JSON 解析器不把「只有注释的文件」当作空配置，
+    而是报 `无效的参数`，且**每次 pipewire 启动都刷一次**。
+
+    它不影响功能，只污染日志。但它让「日志里有 error」变成
+    常态 —— 之后真的出错时没人会去看了。
+    **常态化的错误日志是一种技术债**。
+    """
+    print("\n多输出配置：关闭时不应残留文件")
+
+    import output
+
+    off = output.build_combine_conf(False)
+    check("关闭时 build_combine_conf 返回 None",
+          off is None, "实际: %r" % (off[:40] if off else off))
+    check("关闭时不会产生只有注释的文本",
+          off is None, "只有注释的文件会让 PipeWire 报无效参数")
+
+    on = output.build_combine_conf(True)
+    check("开启时有内容", isinstance(on, str) and len(on) > 200, "")
+    check("开启时含 combine-stream 模块",
+          "libpipewire-module-combine-stream" in on, "")
+    check("开启时含 context.modules", "context.modules" in on, "")
+
+    import os
+    import shutil
+    import tempfile
+
+    tmpd = tempfile.mkdtemp()
+    # ⚠️ CombineConfig 用 XDG_CONFIG_HOME 定位目录，不是 conf_dir 类方法。
+    old_xdg = os.environ.get("XDG_CONFIG_HOME")
+    os.environ["XDG_CONFIG_HOME"] = tmpd
+    try:
+        c = output.CombineConfig(lambda *a: None)
+
+        c.apply(True)
+        check("apply(True) 后文件存在",
+              os.path.exists(c.conf_path()), "")
+
+        c.apply(False)
+        check("apply(False) 后文件被删除",
+              not os.path.exists(c.conf_path()),
+              "残留会让 pipewire 报无效参数")
+
+        try:
+            c.apply(False)
+            check("重复 apply(False) 不报错", True, "")
+        except Exception as e:  # noqa: BLE001
+            check("重复 apply(False) 不报错", False, str(e))
+    finally:
+        if old_xdg is None:
+            os.environ.pop("XDG_CONFIG_HOME", None)
+        else:
+            os.environ["XDG_CONFIG_HOME"] = old_xdg
+        shutil.rmtree(tmpd, ignore_errors=True)
+
+    src = io.open("output.py", encoding="utf-8").read()
+    check("源码里已删除「只有注释」的返回分支",
+          "Feature is off; combine-stream is not loaded" not in src,
+          "那段文本就是被写进配置目录的内容")
+
+
 if __name__ == "__main__":
     for fn in (test_parse_kv, test_mac, test_devices, test_info, test_volume,
                test_sink, test_adapter_flags, test_edge, test_wp_config,
@@ -2266,7 +2343,8 @@ if __name__ == "__main__":
                test_dim_timeout_uses_audio, test_dim_timeout_not_dimmed,
                test_avrcp_duration_is_microseconds, test_media_transport_codec,
                test_eq_curve_data,
-               test_transport_summarize_boundaries):
+               test_transport_summarize_boundaries,
+               test_combine_conf_is_absent_when_disabled):
         fn()
     print()
     if FAILED:
