@@ -2492,6 +2492,123 @@ def test_qam_structure_is_four_tabs_only():
         check("i18n 有 %s" % key, key in i18n, "")
 
 
+def test_every_mutation_refreshes_the_ui():
+    """v3.9.0：每个改状态的操作都要立刻刷新界面，不等轮询。
+
+    ## 这个缺陷的形态
+
+    `act()` 原来只执行操作、弹 toast，**不刷新**。界面上的音量数字要等
+    2~8 秒后的下一次 `status()` 才变。用户连点几下「+10%」看不到任何
+    反馈，会以为按钮坏了。
+
+    这类「操作没反馈」比功能缺失更伤体感 —— 功能缺失用户会去找别的
+    办法，反馈延迟用户只会觉得「这插件是坏的」。
+
+    ## 为什么修在 `act()` 里
+
+    因为**所有**改状态的操作都经过它。逐个调用点加容易漏 ——
+    原来 8 个音量按钮一个都没加。
+
+    ## 断言口径
+
+    不能只查「源码里有没有 refresh()」—— 它在别处也有。
+    要检查 `act` 函数体内、`await fn()` 之后、`catch` 之前有
+    `refresh()`。
+    """
+    print("操作反馈：act 后刷新")
+
+    import re as _re
+
+    src = io.open("src/views/Speaker.tsx", encoding="utf-8").read()
+
+    # ---- 1. act 函数存在 ----
+    m = _re.search(r"const act = async[\s\S]{0,200}?=>\s*\{", src)
+    check("找到 act 函数", m is not None, "")
+    if not m:
+        return
+
+    # 用花括号深度切出 act 的完整函数体
+    start = m.end() - 1
+    depth = 0
+    end = start
+    for i in range(start, len(src)):
+        if src[i] == "{":
+            depth += 1
+        elif src[i] == "}":
+            depth -= 1
+            if depth == 0:
+                end = i + 1
+                break
+    body = src[start:end]
+    check("切出了 act 的完整函数体", len(body) > 100, "%d 字符" % len(body))
+
+    # ⚠️ 必须先剥掉注释。
+    #
+    # 这个 act() 里有一大段注释在讲「为什么要 refresh」，
+    # 其中就包含 `refresh()` 这个词。如果直接 `"refresh()" in body`，
+    # 把真正的 refresh() 删掉后测试**仍然通过** ——
+    # 因为注释里还有。
+    #
+    # 实测过：变异测试把 `refresh();` 注掉，退出码仍是 0。
+    # 这是本项目的老问题（WORKING.md 坑 26：测试自己的注释也会被当成代码）。
+    body_code = "\n".join(
+        ln for ln in body.splitlines()
+        if not ln.strip().startswith(("//", "*", "/*", "*/"))
+    )
+    check("act 函数体剥注释后仍有内容", len(body_code) > 80, str(len(body_code)))
+
+    # ---- 2. 函数体里必须调 refresh() ----
+    check("act 里调用了 refresh()", "refresh()" in body_code, "操作后不刷新")
+
+    # ---- 3. refresh 必须在 try 块里、await fn() 之后 ----
+    i_fn = body_code.find("await fn()")
+    i_ref = body_code.find("refresh()")
+    check("找到了 await fn()", i_fn >= 0, "")
+    check("refresh() 在 await fn() 之后",
+          i_ref > i_fn > -1, "i_fn=%d i_ref=%d" % (i_fn, i_ref))
+
+    # ---- 4. 错误路径不该刷新（失败时状态没变）----
+    i_catch = body_code.find("catch")
+    check("refresh() 在 catch 之前",
+          -1 < i_ref < i_catch if i_catch > 0 else True,
+          "失败时刷新会掩盖错误")
+
+    # ---- 5. 所有改状态的 RPC 调用都经过 act() ----
+    #
+    # 列出前端调用过的 set* / toggle* 类 API，确认它们要么在 act() 里、
+    # 要么自己调了 refresh()。漏一个就是「某个按钮没反馈」。
+    api_calls = set(_re.findall(r"api\.(set[A-Z]\w*|toggle[A-Z]\w*|dim\w*|undim\w*)", src))
+    check("找到了若干改状态的 API 调用", len(api_calls) >= 3, str(sorted(api_calls)))
+
+    # 允许的例外（逐个核对过，都有正当理由）：
+    #
+    # - setSilenceTimeout：commitSilence() 里显式调了 refresh()，
+    #   只是不经过 act()（它有自己的防抖定时器）
+    # - dimScreen：主动进入息屏。屏幕都黑了，刷新界面没意义；
+    #   它自己 setDimState(true) 来挂遮罩
+    # - undimScreen：在 useEffect 的卸载清理里调（无法 await），
+    #   且组件即将消失，刷新没意义
+    ok_exceptions = {"setSilenceTimeout", "dimScreen", "undimScreen"}
+    bad = []
+    for call in sorted(api_calls):
+        if call in ok_exceptions:
+            continue
+        # 在 act(...) 里调用：同一行或紧随的几行内出现 call 且外层是 act(
+        pat = _re.compile(r"act\(\s*(?:async\s*)?\([^)]*\)\s*=>\s*api\.%s" % call)
+        pat2 = _re.compile(r"act\(\s*\(\)\s*=>\s*api\.%s" % call)
+        if pat.search(src) or pat2.search(src):
+            continue
+        # 或者调用点附近 3 行内有 refresh()
+        for mm in _re.finditer(r"api\.%s\(" % call, src):
+            tail = src[mm.end():mm.end() + 400]
+            if "refresh()" in tail:
+                break
+        else:
+            bad.append(call)
+    check("每个改状态的调用都有刷新路径",
+          not bad, "这些调用既不经过 act() 也不自己 refresh: %s" % bad)
+
+
 def main():
     if not install_decky_stub():
         print("缺少 _decky_stub.py，无法导入 main")
@@ -2528,6 +2645,7 @@ def main():
                test_clear_also_clears_seeded_values,
                test_end_to_end_signal_lifecycle,
                test_qam_structure_is_four_tabs_only,
+               test_every_mutation_refreshes_the_ui,
                test_match_rules_have_no_path_namespace):
         fn()
     print()
