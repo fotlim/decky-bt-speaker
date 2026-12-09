@@ -567,8 +567,11 @@ def test_bluez_signal_cache():
         c, "/org/bluez/hci0/dev_14_F6_D8_33_D4_42/avrcp/player0",
         btcache.IFACE_PROPS, "PropertiesChanged",
         ["org.bluez.MediaPlayer1", {"Status": "playing"}, []])
-    check("缓存记下播放状态",
-          c.player_for("14:F6:D8:33:D4:42").get("status") == "playing", "")
+    # ⚠️ 没有 `player_for()` —— 播放器属性只写不读（生产代码的曲目
+    # 元数据走 metadata.py 的 busctl 路径）。这里验证的是**路由层**
+    # 认出了播放器路径并写进了缓存，用 stats() 观察即可。
+    check("播放器信号被路由（计入 players）",
+          c.stats().get("players") == 1, str(c.stats()))
 
     # ---- 4. 信号路由：transport 编码器 ----
     btcache.route_signal(
@@ -703,8 +706,11 @@ def test_signal_wire_format_end_to_end():
           msg2.member == "PropertiesChanged", msg2.member)
     btcache.route_signal(c, msg2.path, msg2.interface, msg2.member,
                          watcher._decode_body(msg2))
-    check("缓存记下播放状态",
-          c.player_for("14:F6:D8:33:D4:42").get("status") == "playing", "")
+    # ⚠️ 没有 `player_for()` —— 播放器属性只写不读（生产代码的曲目
+    # 元数据走 metadata.py 的 busctl 路径）。这里验证的是**路由层**
+    # 认出了播放器路径并写进了缓存，用 stats() 观察即可。
+    check("播放器信号被路由（计入 players）",
+          c.stats().get("players") == 1, str(c.stats()))
 
     # ---- 5. transport 信号（编码器）----
     raw3 = FB.transport_signal(

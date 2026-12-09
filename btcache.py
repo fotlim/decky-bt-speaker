@@ -155,6 +155,22 @@ class StateCache:
             self._events += 1
 
     def apply_player(self, path, interface, changed):
+        """记录播放器属性变化（`Status` / `Track` / `Position`）。
+
+        ⚠️ 目前**没有生产代码读它** —— 曲目元数据仍然走
+        `metadata.py` 的 `busctl` 子进程路径。
+
+        那为什么还要收：
+
+        1. `AddMatch` 是按 `path_namespace='/org/bluez'` 订阅的，
+           过滤不掉播放器信号 —— 数据反正已经在手上，丢掉不如存下
+        2. `Track` 是 `a{sv}` 嵌套字典，正好是 `_decode_dict()` 最难的
+           分支。让它在真实信号里跑起来，等于给解码器多一条实战路径
+        3. 以后要省掉 `metadata.py` 的那几次 fork，这里是现成的数据源
+
+        所以**只保留写入，不暴露读取**。没有 `player_for()` ——
+        一个没人调用的访问器只会让后来的人以为这条路径在用。
+        """
         fields = parse_changed(interface, changed)
         if not fields:
             return
@@ -197,15 +213,6 @@ class StateCache:
     def connected_macs(self):
         with self._lock:
             return [m for m, d in self._devices.items() if d.get("connected")]
-
-    def player_for(self, mac):
-        """找该设备的播放器状态（player 路径里含 MAC）。"""
-        want = "_" + (mac or "").upper().replace(":", "_")
-        with self._lock:
-            for path, p in self._players.items():
-                if want in path.upper():
-                    return dict(p)
-            return {}
 
     def transport_for(self, mac):
         want = "_" + (mac or "").upper().replace(":", "_")
