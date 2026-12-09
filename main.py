@@ -172,6 +172,15 @@ DEFAULT_SETTINGS = {
     "multi_output": False,     # 多输出同步（combine-stream）
     "auto_gain": False,        # 自动增益（默认关闭：避免和用户手动调节抢控制权）
     "codec_preset": "balanced",  # 音质预设：balanced / quality / stable
+    # v3.9.0：BlueZ 信号订阅开关（默认开）。
+    #
+    # 为什么留成可关：订阅依赖系统总线的行为，在极少数环境下
+    # 可能反而更耗电（比如总线一直在推无关信号）。留个开关
+    # 让用户能退回纯轮询，不用改代码。
+    #
+    # 关掉后 `_main()` 不启动订阅线程，`signal_cache` 保持 None，
+    # 各读取路径走 CLI —— 功能完全正常，只是开销回到 v3.8.8 水平。
+    "signal_subscribe": True,
 }
 
 _ERR = "__bt_error__"
@@ -499,7 +508,8 @@ class Plugin(
         # 失败是**允许的**：老 BlueZ、系统总线不可用、权限不足都会失败。
         # 那时 `signal_cache` 保持 None，各读取路径继续走原来的 CLI 逻辑，
         # 功能不受影响，只是还按老间隔轮询。
-        if btcache is not None and btsignal is not None:
+        if self.settings.get("signal_subscribe", True) and \
+                btcache is not None and btsignal is not None:
             try:
                 self.signal_cache = btcache.StateCache(self._log)
                 self.signal_watcher = btsignal.SignalWatcher(

@@ -84,6 +84,18 @@ class SignalWatcher:
     # （哪怕没有设备变化，RSSI 也会定期更新）。
     READ_TIMEOUT = 30.0
 
+    # 连续失败多少次就彻底放弃重连。
+    #
+    # 为什么需要上限：权限不足、老 BlueZ 没有 ObjectManager 这类问题是
+    # **永久性**的 —— 重连一万次也一样失败。无上限重连的后果是：
+    #   - 后台线程永远在「失败 → 退避 → 重试」
+    #   - 日志被同一个错误反复刷（30 秒一条，一天 2880 条）
+    #   - `alive()` 一直为 True，调用方以为订阅在工作
+    #
+    # 6 次 × 指数退避（1+2+4+8+16+30 ≈ 61 秒）足够扛过 BlueZ 重启这类
+    # 短暂故障，又不至于在永久性故障上死循环。
+    MAX_FAILS = 6
+
     def __init__(self, cache, log=None):
         self._cache = cache
         self._log = log or (lambda _m: None)
@@ -92,6 +104,7 @@ class SignalWatcher:
         self._conn = None
         self._matched = False
         self._last_error = ""
+        self._gave_up = False
 
     # -- 生命周期 -------------------------------------------------------
     def start(self):
@@ -131,6 +144,8 @@ class SignalWatcher:
         return {
             "running": self.alive(),
             "matched": self._matched,
+            # 已彻底放弃重连（永久性故障）。调用方据此决定是否还等信号。
+            "gave_up": self._gave_up,
             "error": self._last_error,
             "cache": (self._cache.stats() if self._cache is not None else {}),
         }
@@ -148,22 +163,44 @@ class SignalWatcher:
           避免在明显坏掉的情况下疯狂重连刷日志。
         """
         backoff = 1.0
+        fails = 0
         while not self._stop.is_set():
             timed_out = False
             try:
                 self._connect_and_listen(bus_path)
                 backoff = 1.0
-            except _ReadTimeout as e:
+                fails = 0
+            except _ReadTimeout:
                 # 正常情况：连接是好的，只是暂时没有信号。
                 # 立刻重连，不增长退避、不刷日志。
                 timed_out = True
                 self._last_error = ""
-                self._log("No BlueZ signal for %.0fs; reconnecting" % self.READ_TIMEOUT)
-                del e
+                self._log("No BlueZ signal for %.0fs; reconnecting"
+                          % self.READ_TIMEOUT)
             except Exception as e:  # noqa: BLE001
+                fails += 1
                 self._last_error = "%s: %s" % (type(e).__name__, e)
-                self._log("BlueZ signal subscription dropped: %s" % self._last_error)
                 self._matched = False
+                # ⚠️ 只在**前几次**失败时打日志。
+                #
+                # 权限不足 / 老 BlueZ 没有 ObjectManager 这类问题是**永久性**的：
+                # 重连一万次也一样失败。每次失败都打一行日志，
+                # 在真机上就是「日志被同一个错误刷满」——
+                # 用户想找别的问题时先被淹掉。
+                if fails <= 3:
+                    self._log("BlueZ signal subscription dropped: %s"
+                              % self._last_error)
+
+                # 连续失败到上限就**彻底放弃**，不再重连。
+                # 调用方（`main.py`）会看到 `alive()` 变 False，
+                # 各读取路径继续走 CLI 轮询 —— 功能不受影响。
+                if fails >= self.MAX_FAILS:
+                    self._log(
+                        "BlueZ signal subscription gave up after %d attempts "
+                        "(%s); continuing with CLI polling"
+                        % (fails, self._last_error))
+                    self._gave_up = True
+                    return
 
             if timed_out:
                 # 短暂停顿（100ms）避免极端情况下空转，然后立刻重连

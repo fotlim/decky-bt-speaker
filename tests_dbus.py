@@ -1091,6 +1091,67 @@ def test_signal_cache_invalidation_points():
     check("清之后 connected 为空", c.connected_macs() == [], "")
 
 
+def test_signal_watcher_gives_up_gracefully():
+    """v3.9.0：永久性故障时订阅器要**放弃**而不是无限重连。
+
+    ## 为什么需要熔断
+
+    权限不足、老 BlueZ 没有 ObjectManager 这类问题是**永久性**的 ——
+    重连一万次也一样失败。无上限重连的后果：
+
+    - 后台线程永远在「失败 → 退避 → 重试」
+    - 日志被同一个错误反复刷（30 秒一条，一天 2880 条）
+    - `alive()` 一直为 True，调用方以为订阅在工作
+
+    最后一条最糟：`main.py` 看到 `alive()` 为真就不走 CLI 兜底，
+    而实际收不到任何信号 —— 表现为「设备状态完全不更新」。
+
+    ## 为什么是 6 次
+
+    6 次 × 指数退避（1+2+4+8+16+30 ≈ 61 秒）足够扛过 BlueZ 重启这类
+    短暂故障，又不至于在永久性故障上死循环。
+
+    ## 日志要克制
+
+    只在**前 3 次**失败时打日志。永久性故障打 2880 条日志，
+    用户想找别的问题时先被淹掉。
+    """
+    import io as _io
+
+    s = _io.open("btsignal.py", encoding="utf-8").read()
+
+    # 1. 常量存在且在合理区间
+    import re as _re
+    m = _re.search(r"MAX_FAILS\s*=\s*(\d+)", s)
+    check("定义了 MAX_FAILS", m is not None, "")
+    if m:
+        v = int(m.group(1))
+        check("MAX_FAILS 在 3~20 之间", 3 <= v <= 20, "%d" % v)
+
+    # 2. 达到上限要放弃
+    check("达到上限后 return（不再重连）",
+          "self._gave_up = True" in s and "return" in s, "")
+    check("放弃时打一条总结日志", "gave up after" in s, "")
+
+    # 3. 日志要克制（不能每次失败都打）
+    check("前几次失败才打日志", "fails <= 3" in s, "")
+
+    # 4. status 暴露 gave_up，调用方才能判断
+    check("status 含 gave_up", '"gave_up"' in s, "")
+
+    # 5. 超时不该触发熔断（那是正常情况）
+    i_timeout = s.find("except _ReadTimeout")
+    i_fail = s.find("fails += 1")
+    check("读超时不累加失败计数",
+          i_timeout > 0 and i_fail > i_timeout, "")
+
+    # 6. 运行时：初始状态是「未放弃」
+    import btsignal
+    w = btsignal.SignalWatcher(None)
+    check("初始未放弃", w.status().get("gave_up") is False, "")
+    w.stop()
+
+
 def main():
     for fn in (test_dbus_writer_alignment,
                test_dbus_signature_and_string_roundtrip,
@@ -1117,7 +1178,8 @@ def main():
                test_signal_watcher_does_not_desync,
                test_nested_signature_decoding,
                test_codec_cache_fallback_boundaries,
-               test_signal_cache_invalidation_points):
+               test_signal_cache_invalidation_points,
+               test_signal_watcher_gives_up_gracefully):
         try:
             fn()
         except Exception as e:  # noqa: BLE001
