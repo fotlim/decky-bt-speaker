@@ -505,6 +505,138 @@ def test_dimmer_restore_is_safe_when_not_dimmed():
     asyncio.run(go())
 
 
+def test_bluez_signal_cache():
+    """v3.9.0：BlueZ 信号订阅（用信号替代高频 CLI 轮询）。
+
+    ## 为什么要做
+
+    播歌时每 2 秒跑一次 `status()`，内部 fork 十几个进程
+    （`bluetoothctl` / `busctl` / `wpctl` / `pactl`）。而这些信息的变化
+    频率远低于 2 秒一次 —— 连接、曲目、编码器都是「事件」而非「连续量」。
+
+    改成订阅 BlueZ 的 D-Bus 信号、维护内存快照后，这些读取变成零 fork。
+
+    ## 这个测试覆盖什么
+
+    只覆盖**纯解析部分**（`btcache.py`）—— 真实 D-Bus 连接需要真机，
+    不能在单测里跑。这样拆的原因是本项目的历史反复证明「盲写连接代码」
+    会翻车，所以把能测的部分隔离出来。
+
+    ## 顺带修了一个真实 bug
+
+    构造测试数据时发现 `dbusmini.Writer.value` 把 `b`（boolean）写成
+    1 字节，而 D-Bus 规范里 `b` 是 **4 字节 uint32**。接收方按 4 字节
+    对齐去读就会错位 —— 实测 `True` 解出来变成 `False`。
+
+    之前没暴露是因为从没往 `Writer.value` 传过 `b`。信号订阅要用它，
+    bug 才显形。
+    """
+    import btcache
+    import btsignal
+    import dbusmini
+
+    # ---- 1. 路径解析 ----
+    check("从设备路径取 MAC",
+          btcache.mac_from_path("/org/bluez/hci0/dev_14_F6_D8_33_D4_42")
+          == "14:F6:D8:33:D4:42",
+          btcache.mac_from_path("/org/bluez/hci0/dev_14_F6_D8_33_D4_42"))
+    check("适配器路径没有 MAC",
+          btcache.mac_from_path("/org/bluez/hci0") == "", "")
+    check("player 路径识别",
+          btcache.is_player_path("/org/bluez/hci0/dev_AA/avrcp/player0"), "")
+    check("老式 player 路径也识别",
+          btcache.is_player_path("/org/bluez/hci0/dev_AA/player1"), "")
+    check("transport 路径识别",
+          btcache.is_transport_path("/org/bluez/hci0/dev_AA/fd0"), "")
+
+    # ---- 2. 信号路由：设备连接 ----
+    c = btcache.StateCache()
+    ok = btcache.route_signal(
+        c, "/org/bluez/hci0/dev_14_F6_D8_33_D4_42",
+        btcache.IFACE_PROPS, "PropertiesChanged",
+        ["org.bluez.Device1", {"Connected": True, "Name": "LIBERTYLIN"}, []])
+    check("设备信号被处理", ok is True, "")
+    check("缓存记下已连接设备",
+          c.connected_macs() == ["14:F6:D8:33:D4:42"], str(c.connected_macs()))
+    check("缓存记下设备名",
+          c.device("14:F6:D8:33:D4:42").get("name") == "LIBERTYLIN", "")
+    check("收到事件后 available 为真", c.available() is True, "")
+
+    # ---- 3. 信号路由：曲目 ----
+    btcache.route_signal(
+        c, "/org/bluez/hci0/dev_14_F6_D8_33_D4_42/avrcp/player0",
+        btcache.IFACE_PROPS, "PropertiesChanged",
+        ["org.bluez.MediaPlayer1", {"Status": "playing"}, []])
+    check("缓存记下播放状态",
+          c.player_for("14:F6:D8:33:D4:42").get("status") == "playing", "")
+
+    # ---- 4. 信号路由：transport 编码器 ----
+    btcache.route_signal(
+        c, "/org/bluez/hci0/dev_14_F6_D8_33_D4_42/fd0",
+        btcache.IFACE_PROPS, "PropertiesChanged",
+        ["org.bluez.MediaTransport1", {"State": "active", "Codec": 0}, []])
+    check("缓存记下 transport 状态",
+          c.transport_for("14:F6:D8:33:D4:42").get("state") == "active", "")
+
+    # ---- 5. 不关心的接口要忽略 ----
+    check("电量接口不被当成设备属性",
+          btcache.route_signal(
+              c, "/org/bluez/hci0/dev_AA", btcache.IFACE_PROPS,
+              "PropertiesChanged",
+              ["org.bluez.Battery1", {"Percentage": 80}, []]) is False, "")
+
+    # ---- 6. 对象移除要清缓存 ----
+    btcache.route_signal(
+        c, "/org/bluez/hci0/dev_14_F6_D8_33_D4_42",
+        btcache.IFACE_OBJMGR, "InterfacesRemoved", [["org.bluez.Device1"]])
+    check("移除后设备从缓存消失", c.connected_macs() == [], str(c.connected_macs()))
+
+    # ---- 7. AddMatch 规则要按 path 前缀过滤 ----
+    rules = btcache.match_rules()
+    check("有 AddMatch 规则", len(rules) >= 2, str(len(rules)))
+    check("规则限定 /org/bluez 前缀",
+          all("path_namespace='/org/bluez'" in r for r in rules), "")
+
+    # ---- 8. ⚠️ dbusmini 的 b 类型必须是 4 字节（真实 bug 回归）----
+    w = dbusmini.Writer()
+    w.value("b", True)
+    check("bool 编码成 4 字节（D-Bus 规范）",
+          len(w.buf) == 4, "实际 %d 字节" % len(w.buf))
+    r = dbusmini.Reader(bytes(w.buf))
+    check("bool 往返为 True", bool(r.u32()) is True, "")
+
+    # ---- 9. 信号 body 解码（sa{sv}as）----
+    w2 = dbusmini.Writer()
+    w2.value("s", "org.bluez.Device1")
+    inner = dbusmini.Writer()
+    for key, vsig, val in (("Connected", "b", True), ("Name", "s", "PC")):
+        inner.align(8)
+        inner.value("s", key)
+        inner.value("g", vsig)
+        inner.value(vsig, val)
+    w2.align(4)
+    w2.u32(len(inner.buf))
+    w2.align(8)
+    w2.buf.extend(inner.buf)
+    w2.align(4)
+    w2.u32(0)          # 空 as
+
+    decoded = btsignal._decode_by_signature(
+        dbusmini.Reader(bytes(w2.buf)), "sa{sv}as")
+    check("解码出接口名", decoded[0] == "org.bluez.Device1", str(decoded[0]))
+    check("解码出 Connected=True", decoded[1].get("Connected") is True,
+          str(decoded[1]))
+    check("解码出 Name", decoded[1].get("Name") == "PC", str(decoded[1]))
+    check("解码出空 invalidated 列表", decoded[2] == [], str(decoded[2]))
+
+    # ---- 10. 降级：没有系统总线时不崩 ----
+    w3 = btsignal.SignalWatcher(btcache.StateCache())
+    check("找不到总线时 start 返回 False 或 True（不抛异常）",
+          isinstance(w3.start(), bool), "")
+    check("status 可读", isinstance(w3.status(), dict), "")
+    w3.stop()
+
+
 def main():
     for fn in (test_dbus_writer_alignment,
                test_dbus_signature_and_string_roundtrip,
@@ -525,7 +657,8 @@ def main():
                test_inhibit_falls_back_to_logind,
                test_dimmer_prefers_gamescope,
                test_dimmer_falls_back_when_gamescope_missing,
-               test_dimmer_restore_is_safe_when_not_dimmed):
+               test_dimmer_restore_is_safe_when_not_dimmed,
+               test_bluez_signal_cache):
         try:
             fn()
         except Exception as e:  # noqa: BLE001
@@ -537,6 +670,7 @@ def main():
             print("FAIL  %s%s" % (name, ("  " + detail) if detail else ""))
     print("\n%d checks, %d failed" % (len(checks), len(bad)))
     return 1 if bad else 0
+
 
 
 if __name__ == "__main__":

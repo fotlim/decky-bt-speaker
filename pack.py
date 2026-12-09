@@ -58,6 +58,8 @@ INCLUDE_FILES = [
     "transport.py",
     "rpc_mixins.py",
     "rpcbase.py",
+    "btcache.py",
+    "btsignal.py",
     "dist/index.js",
     "README.md",
     "CHANGELOG.md",

@@ -109,6 +109,27 @@ except Exception:
     metadata = None
     _META_IMPORT_ERR = traceback.format_exc()
 
+# ⚠️ v3.9.0：BlueZ 信号订阅（替代高频 CLI 轮询）。
+#
+# 两个模块分开导入：
+#   btcache  —— 纯数据 + 纯解析，可离线测试
+#   btsignal —— 真实 D-Bus 连接，需要真机
+#
+# 任一失败都只是「退回轮询」，不能让插件起不来。
+try:
+    import btcache  # type: ignore
+    _BTCACHE_IMPORT_ERR = None
+except Exception:
+    btcache = None
+    _BTCACHE_IMPORT_ERR = traceback.format_exc()
+
+try:
+    import btsignal  # type: ignore
+    _BTSIGNAL_IMPORT_ERR = None
+except Exception:
+    btsignal = None
+    _BTSIGNAL_IMPORT_ERR = traceback.format_exc()
+
 try:
     import wifi  # type: ignore
     _WIFI_IMPORT_ERR = None
@@ -275,6 +296,9 @@ class Plugin(
     meta = None
     qcfg = None
     dim = None                  # DimSession（息屏会话）
+    # v3.9.0：BlueZ 信号订阅。两者都为 None 时表示「退回轮询」。
+    signal_cache = None         # btcache.StateCache（信号驱动的状态快照）
+    signal_watcher = None       # btsignal.SignalWatcher（后台订阅线程）
     _keep_task = None
     _last_manual_volume = 0.0   # 用户最后一次手动调音量的时间戳（0 = 从未调过）
     _auto_gain_done = False     # 本次音源会话是否已自动增益过
@@ -456,6 +480,28 @@ class Plugin(
             except Exception as e:  # noqa: BLE001
                 self._log("Auto-start failed: %s" % e)
 
+        # ⚠️ v3.9.0：启动 BlueZ 信号订阅。
+        #
+        # 目的：把「连接状态 / 曲目 / 编码器」从「每 2 秒 fork 十几个进程」
+        # 改成「事件驱动 + 内存快照」。
+        #
+        # 失败是**允许的**：老 BlueZ、系统总线不可用、权限不足都会失败。
+        # 那时 `signal_cache` 保持 None，各读取路径继续走原来的 CLI 逻辑，
+        # 功能不受影响，只是还按老间隔轮询。
+        if btcache is not None and btsignal is not None:
+            try:
+                self.signal_cache = btcache.StateCache(self._log)
+                self.signal_watcher = btsignal.SignalWatcher(
+                    self.signal_cache, self._log)
+                started = self.signal_watcher.start()
+                self._log(
+                    "BlueZ signal subscription %s"
+                    % ("started" if started else "unavailable, falling back to polling"))
+            except Exception as e:  # noqa: BLE001
+                self._log("BlueZ signal subscription failed to start: %s" % e)
+                self.signal_cache = None
+                self.signal_watcher = None
+
         if self.settings.get("keep_alive", True):
             self._keep_task = asyncio.create_task(self._keep_alive_loop())
 
@@ -615,6 +661,23 @@ class Plugin(
             except Exception:
                 pass
             self.sleeper = None
+        # 2.5 停 BlueZ 信号订阅（v3.9.0）
+        #
+        # 必须在停 agent 之前 —— 订阅线程会读 BlueZ 的对象，
+        # 先停 agent 会让它在中途读到「对象不存在」而刷日志。
+        if self.signal_watcher is not None:
+            try:
+                self.signal_watcher.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            self.signal_watcher = None
+        if self.signal_cache is not None:
+            try:
+                self.signal_cache.clear()
+            except Exception:  # noqa: BLE001
+                pass
+            self.signal_cache = None
+
         # 3. 停配对 agent（快速路径）
         if self.bz is not None:
             try:
@@ -1063,8 +1126,44 @@ class Plugin(
 
         保留 `pactl` 作为**兜底**：老版本 BlueZ 或 transport 对象还没建好时，
         profile 名至少能给出「收发方向」这个信息。
+
+        ⚠️ v3.9.0 第二轮：信号缓存优先（零 fork）
+        -----------------------------------------
+        如果 BlueZ 信号订阅在工作，`signal_cache` 里已经有 transport 的
+        `State` / `Codec` —— 直接从内存读，**不 fork 任何进程**。
+
+        这是「降低轮询开销」的关键一环：`_read_codec` 原来要跑 1 次
+        `busctl tree` + 3 次 `busctl get-property`，共 4 个进程；
+        走缓存就是 0 个。
         """
         codec = {"profile": "", "codec": "", "role": "", "state": ""}
+
+        # ---- 路径 0：信号缓存（零 fork，最优）----
+        if self.signal_cache is not None:
+            try:
+                macs = self.signal_cache.connected_macs()
+                if macs:
+                    t = self.signal_cache.transport_for(macs[0])
+                    if t and ("codec" in t or "state" in t):
+                        info = transport.summarize(
+                            codec_id=t.get("codec"),
+                            state=t.get("state", ""),
+                            volume=t.get("volume"),
+                        ) if transport is not None else {}
+                        if info:
+                            codec.update({
+                                "codec": info.get("codec", ""),
+                                "codec_id": info.get("codec_id"),
+                                "state": info.get("state", ""),
+                                "active": info.get("active", False),
+                                "volume_pct": info.get("volume_pct"),
+                                "role": "receive",
+                                "source": "signal",
+                            })
+                            return codec
+            except Exception as e:  # noqa: BLE001
+                self._log("Failed to read the codec from the signal cache: %s" % e)
+
 
         # ---- 路径 1：MediaTransport1（权威）----
         if transport is not None:

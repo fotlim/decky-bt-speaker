@@ -112,7 +112,16 @@ class Writer:
             self.u32(val)
         elif sig == "g":
             self.signature(val)
-        elif sig in ("y", "b"):
+        elif sig == "b":
+            # ⚠️ v3.9.0 修正：D-Bus 的 `b`（boolean）在**线上是 4 字节 uint32**
+            # （0 或 1），不是 1 字节。原来把它和 `y`（byte，真 1 字节）归成
+            # 一类，写出来的是 1 字节 —— 接收方会按 4 字节对齐去读，
+            # 于是读到错位的值（实测 `True` 变成 `False`）。
+            #
+            # 之前没暴露是因为 `Writer.value` 只在少数 RPC 参数里用，
+            # 从没传过 `b`。信号订阅要用 `b`，这个 bug 才显形。
+            self.u32(1 if val else 0)
+        elif sig == "y":
             self.byte(val)
         else:
             raise DbusError("unsupported argument type: %r" % sig)
