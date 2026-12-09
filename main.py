@@ -1523,6 +1523,36 @@ class Plugin(
                       % (len(seeded), ", ".join(seeded)))
         else:
             self._log("Signal cache seeding found no usable device lines")
+            return
+
+        # ⚠️ v3.9.0 真机缺陷：只播 MAC 不够，还要播 transport 属性。
+        #
+        # 信号只带**变化的那一个属性**。真机实测：改音量后缓存里只有
+        #
+        #     {"/org/bluez/.../sep55/fd0": {"volume": 70}}
+        #
+        # 没有 `codec`。而 `_read_codec()` 的零 fork 快路径要求
+        # `codec is not None`，于是又退回 CLI —— 信号白收了。
+        #
+        # 所以播种时顺手把 transport 的当前属性也读一次（这正是
+        # `_read_transport()` 已有的能力，不需要新代码）。
+        try:
+            t = await self._read_transport()
+        except Exception as e:  # noqa: BLE001
+            self._log("Failed to seed transport attributes: %s" % e)
+            return
+        if not t:
+            self._log("Transport attributes not available yet (no AVDTP stream)")
+            return
+        for mac in seeded:
+            self.signal_cache.seed_transport(
+                mac,
+                codec=t.get("codec_id"),
+                state=t.get("state", ""),
+                volume=None,   # 音量由信号维护，播种反而容易陈旧
+            )
+        self._log("Seeded transport attributes: codec=%s state=%s"
+                  % (t.get("codec"), t.get("state")))
 
     def _invalidate_signal_cache(self, reason=""):
         """清空信号缓存（v3.9.0）。

@@ -141,6 +141,8 @@ class StateCache:
         self._players = {}
         # transport：{path: {"state": str, "codec": int}}
         self._transports = {}
+        # 播种的 transport 属性（按 MAC）。真实信号优先。
+        self._seeded_transports = {}
         # 信号是否真的在工作（收到过至少一个事件）
         self._alive = False
         self._events = 0
@@ -263,7 +265,29 @@ class StateCache:
             # `available()` 的语义是「订阅真的在工作」，靠信号证明，
             # 不能靠我们自己灌的数据自我证明。
 
-    # -- 读取（asyncio 线程调用）--------------------------------------
+    def seed_transport(self, mac, codec=None, state="", volume=None):
+        """播种 transport 属性（启动时一次性成本）。
+
+        为什么需要：信号只带**变化的那一个属性**。真机上改
+        音量后缓存里只有 `volume`，没有 `codec`，
+        于是 `_read_codec()` 的零 fork 快路径永远进不去。
+
+        播种一次把 `codec` / `state` / `volume` 全填上，之后信号
+        只需要更新变化的那个字段。
+
+        不增加 `_events` —— 和 `seed_device()` 一样，播种不算「收到信号」。
+        """
+        mac = (mac or "").upper()
+        if not mac:
+            return
+        cur = self._seeded_transports.setdefault(mac, {})
+        if codec is not None:
+            cur["codec"] = codec
+        if state:
+            cur["state"] = state
+        if volume is not None:
+            cur["volume"] = volume
+
     def adapter(self):
         with self._lock:
             return dict(self._adapter)
@@ -277,13 +301,28 @@ class StateCache:
             return [m for m, d in self._devices.items() if d.get("connected")]
 
     def transport_for(self, mac):
+        """取该设备的 transport 属性（播种的 + 信号更新的合并）。
+
+        ⚠️ v3.9.0 真机缺陷：信号只带**变化的那一个属性**
+        ------------------------------------------------------------------
+        真机实测：改 `Volume` 后收到信号，缓存里只有
+
+            {"volume": 70}
+
+        没有 `codec`。而 `_read_codec()` 的零 fork 快路径要求
+        `codec is not None`，于是又退回 CLI —— 信号白收了。
+
+        所以播种时不只播 MAC，还把 transport 的当前属性一并
+        灌进去。信号来了就覆盖对应字段。
+        """
         want = "_" + (mac or "").upper().replace(":", "_")
+        out = dict(self._seeded_transports.get((mac or "").upper(), {}))
         with self._lock:
             for path, t in self._transports.items():
                 if want in path.upper():
-                    return dict(t)
-            return {}
-
+                    # 真实信号优先（覆盖播种值）
+                    out.update(t)
+        return out
     def available(self):
         """信号是否真的在工作。没收到过任何事件时返回 False。"""
         with self._lock:

@@ -2165,6 +2165,84 @@ def test_match_rules_have_no_path_namespace():
           "缺少真机实测记录，后来人会把过滤加回去")
 
 
+def test_transport_attributes_are_seeded():
+    """v3.9.0 真机缺陷：信号只带**变化的那个属性**，缓存里永远缺 codec。
+
+    ## 真机现象
+
+    改 transport 音量后，缓存里只有：
+
+        {"/org/bluez/.../sep55/fd0": {"volume": 70}}
+
+    **没有 `codec`。** 而 `_read_codec()` 的零 fork 快路径要求
+    `codec is not None`，于是又退回 CLI —— 信号白收了。
+
+    ## 根因
+
+    BlueZ 的 `PropertiesChanged` 只包含**变化了**的属性。音量变了就只
+    发 `Volume`，不会把 `Codec` 一起重发。所以如果插件启动后从没收到
+    过带 `Codec` 的信号，缓存里就永远没有 codec。
+
+    ## 修复
+
+    播种时除了 MAC，也把 transport 的当前属性读一次灌进去
+    （复用已有的 `_read_transport()`）。之后信号只需更新变化的字段。
+    """
+    print("transport 属性播种")
+
+    import btcache
+
+    # ---- 1. 只有信号时：缓存只有变化的字段 ----
+    c = btcache.StateCache()
+    c.seed_device("14:F6:D8:33:D4:42", connected=True)
+    btcache.route_signal(c, "/org/bluez/hci0/dev_14_F6_D8_33_D4_42/sep55/fd0",
+                         btcache.IFACE_PROPS, "PropertiesChanged",
+                         ["org.bluez.MediaTransport1", {"Volume": 70}, []])
+    t = c.transport_for("14:F6:D8:33:D4:42")
+    check("信号只带来 volume", t.get("volume") == 70, str(t))
+    check("此时没有 codec（复现真机缺陷）", t.get("codec") is None, str(t))
+
+    # ---- 2. 播种后 codec 补上了 ----
+    c.seed_transport("14:F6:D8:33:D4:42", codec=2, state="idle")
+    t2 = c.transport_for("14:F6:D8:33:D4:42")
+    check("播种后 codec=2", t2.get("codec") == 2, str(t2))
+    check("播种后 state=idle", t2.get("state") == "idle", str(t2))
+    check("播种不覆盖已收到的 volume",
+          t2.get("volume") == 70, "volume=%r" % t2.get("volume"))
+
+    # ---- 3. 后续信号覆盖播种值 ----
+    btcache.route_signal(c, "/org/bluez/hci0/dev_14_F6_D8_33_D4_42/sep55/fd0",
+                         btcache.IFACE_PROPS, "PropertiesChanged",
+                         ["org.bluez.MediaTransport1", {"Codec": 0, "State": "active"}, []])
+    t3 = c.transport_for("14:F6:D8:33:D4:42")
+    check("真实信号覆盖播种的 codec", t3.get("codec") == 0, str(t3))
+    check("真实信号覆盖播种的 state", t3.get("state") == "active", str(t3))
+    check("未涉及的 volume 保留", t3.get("volume") == 70, str(t3))
+
+    # ---- 4. codec=0（SBC）不能被当成「没有值」 ----
+    #
+    # 这是本项目踩过的坑（WORKING.md 坑 28 相关）：0 是合法值，
+    # 必须用 `is not None` 判断。
+    check("codec=0 是有效值", t3.get("codec") is not None, "")
+    check("codec=0 时快路径条件成立",
+          t3.get("codec") is not None, "用真假判断会漏掉 SBC")
+
+    # ---- 5. 空 MAC 不写入 ----
+    c2 = btcache.StateCache()
+    c2.seed_transport("", codec=2)
+    check("空 MAC 不播种 transport",
+          c2.transport_for("") == {}, str(c2.transport_for("")))
+
+    # ---- 6. 启动流程里真的调了 transport 播种 ----
+    src = io.open("main.py", encoding="utf-8").read()
+    code = "\n".join(ln for ln in src.splitlines()
+                     if not ln.strip().startswith("#"))
+    check("_seed_signal_cache 里调了 seed_transport",
+          "seed_transport(" in code, "定义了但没调用（坑 30）")
+    check("播种 transport 用的是 _read_transport",
+          "_read_transport()" in code, "")
+
+
 def main():
     if not install_decky_stub():
         print("缺少 _decky_stub.py，无法导入 main")
@@ -2197,6 +2275,7 @@ def main():
                test_declared_fields_are_actually_read,
                test_real_transport_paths,
                test_signal_cache_is_seeded_on_startup,
+               test_transport_attributes_are_seeded,
                test_match_rules_have_no_path_namespace):
         fn()
     print()
