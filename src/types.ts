@@ -334,7 +334,8 @@ export interface SpeakerStatus {
   tuning: TuningInfo;
   power: PowerInfo;
   versions: Versions;
-  tools: { bluetoothctl: boolean; busctl: boolean; wpctl: boolean };
+  // v3.9.0 删掉了 `tools` —— 后端已不再返回，前端也没人读。
+  // 依赖缺失看 `unavailable_reason`，完整工具清单在 diagnose() 里。
 }
 
 export interface CheckItem {

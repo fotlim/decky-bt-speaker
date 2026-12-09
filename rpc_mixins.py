@@ -361,11 +361,15 @@ class RpcAdapterMixin:
                 "last": (self.sleeper.last_event if self.sleeper else None),
             },
             "versions": await bt.versions(),
-            "tools": {
-                "bluetoothctl": bt.which("bluetoothctl") is not None,
-                "busctl": bt.which("busctl") is not None,
-                "wpctl": bt.which("wpctl") is not None,
-            },
+            # ⚠️ v3.9.0 删掉了原来的 `tools`（bluetoothctl/busctl/wpctl
+            # 三个 which 检查）。
+            #
+            # 理由：前端 `types.ts` 声明了这个字段，但**没有任何组件读它** ——
+            # 声明了、后端每 2 秒算一次、界面上一个字都不显示。
+            #
+            # 依赖缺失的诊断已经由 `unavailable_reason` 承担（它才是
+            # 界面真正用的），完整工具清单在 `diagnose()` 里（诊断页
+            # 需要全部 10 个工具，那里才该付这个成本）。
         }
 
     @_safe

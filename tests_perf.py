@@ -1804,6 +1804,77 @@ def test_backend_fields_reach_the_ui():
           'return "";' in tsx_all, "未知状态会漏出英文单词")
 
 
+def test_declared_fields_are_actually_read():
+    """v3.9.0：`SpeakerStatus` 里声明的字段，组件里必须真的读。
+
+    ## 为什么需要
+
+    `status.tools`（三个 `which` 检查）在 `types.ts` 里声明了、
+    后端每 2 秒算一次，但**没有任何组件读它** —— 声明了、算了、
+    界面上一个字都不显示。
+
+    这类字段有两个方向的害处：
+
+    1. 白花开销（`status()` 是轮询主力，每 2 秒跑一次）
+    2. 更要命的是**误导**：后来的人看到类型里有 `tools`，会以为
+       依赖检查走的是这条路径，去找一个不存在的消费方
+
+    ## 断言口径
+
+    只查「字段名在某个文件里出现过」没用 —— `types.ts` 自己就有。
+    所以要求字段以 `xxx.field` 的形式被**取值**，且跳过注释行。
+
+    `error` / `ok` / `sink` / `silence` / `focus` 这几个看起来没被读，
+    实际是走了别的形式（解构、别名、`r.ok`），所以用**前缀白名单**
+    把它们排除 —— 宁可漏报也不要误报，误报会让人开始怀疑测试。
+    """
+    print("前端声明字段的使用情况")
+
+    import re as _re
+
+    def _strip_comments(text):
+        out = []
+        for line in text.splitlines():
+            t = line.strip()
+            if t.startswith(("//", "*", "/*", "*/")):
+                continue
+            out.append(line)
+        return "\n".join(out)
+
+    types_src = io.open("src/types.ts", encoding="utf-8").read()
+    m = _re.search(r"export interface SpeakerStatus\s*\{(.*?)\n\}",
+                   types_src, _re.S)
+    check("找到 SpeakerStatus 定义", m is not None, "")
+    if not m:
+        return
+    fields = set(_re.findall(r"^\s*(\w+)\??\s*:", m.group(1), _re.M))
+    check("SpeakerStatus 字段数合理（>20）", len(fields) > 20, str(len(fields)))
+
+    # 收集所有组件源码（剥注释），排除 types.ts 自己
+    comp = ""
+    for root, _dirs, files in os.walk("src"):
+        for f in sorted(files):
+            if f.endswith((".ts", ".tsx")) and f != "types.ts":
+                comp += _strip_comments(
+                    io.open(os.path.join(root, f), encoding="utf-8").read()) + "\n"
+
+    # 这些字段的消费方用的是别的写法（解构 / 别名 / 局部变量），
+    # 用 `state.x` 匹配不到。逐一确认过，不是死字段。
+    known_other_form = {"ok", "error", "sink", "silence", "focus", "track",
+                        "settings", "versions", "tuning", "power", "wifi"}
+
+    unused = []
+    for f in sorted(fields):
+        if f in known_other_form:
+            continue
+        pat = _re.compile(r"\b\w+\.%s\b" % _re.escape(f))
+        if not pat.search(comp):
+            unused.append(f)
+
+    check("没有「声明了但没人读」的字段",
+          not unused, "发现死字段: %s" % ", ".join(unused))
+
+
 def main():
     if not install_decky_stub():
         print("缺少 _decky_stub.py，无法导入 main")
@@ -1832,7 +1903,8 @@ def main():
                test_act_refreshes_after_success,
                test_no_dangling_self_attributes,
                test_mixins_have_all_module_globals,
-               test_backend_fields_reach_the_ui):
+               test_backend_fields_reach_the_ui,
+               test_declared_fields_are_actually_read):
         fn()
     print()
     if FAILED:
