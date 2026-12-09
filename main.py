@@ -1139,18 +1139,26 @@ class Plugin(
         codec = {"profile": "", "codec": "", "role": "", "state": ""}
 
         # ---- 路径 0：信号缓存（零 fork，最优）----
+        #
+        # ⚠️ 只有**真的拿到了编码器**才提前返回。
+        #
+        # 如果缓存里只有 `state` 而没有 `codec`（transport 对象刚建立、
+        # AVDTP 还没协商完），提前返回会让 `codec` 变成空字符串 ——
+        # 那正是本次要修的 bug 的表现。这种情况应该**继续走 CLI 兜底**，
+        # 让 `pactl` 的 profile 名至少给出收发方向。
         if self.signal_cache is not None:
             try:
                 macs = self.signal_cache.connected_macs()
                 if macs:
                     t = self.signal_cache.transport_for(macs[0])
-                    if t and ("codec" in t or "state" in t):
+                    # 必须有 codec 才用缓存，否则落到下面去 fork
+                    if t and t.get("codec") is not None and transport is not None:
                         info = transport.summarize(
                             codec_id=t.get("codec"),
                             state=t.get("state", ""),
                             volume=t.get("volume"),
-                        ) if transport is not None else {}
-                        if info:
+                        )
+                        if info and info.get("codec"):
                             codec.update({
                                 "codec": info.get("codec", ""),
                                 "codec_id": info.get("codec_id"),

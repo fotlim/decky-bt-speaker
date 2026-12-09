@@ -922,6 +922,107 @@ def test_nested_signature_decoding():
           c.device("14:F6:D8:33:D4:42").get("name") == "LIBERTYLIN", "")
 
 
+def test_codec_cache_fallback_boundaries():
+    """v3.9.0：信号缓存的编码器分支，边界条件必须正确。
+
+    ## 为什么这个测试重要
+
+    `_read_codec()` 里信号缓存是**最快路径**（零 fork）。但如果它的
+    提前返回条件写错，会出现两种相反的故障：
+
+    **过度返回**：缓存里只有 `state` 没有 `codec` 时也返回，
+    于是 `codec` 变成空字符串 —— 那正是本次要修的 bug 的表现，
+    而且更难查（因为「已经用了新路径」）。
+
+    **过度保守**：把 `codec=0`（SBC，AVDTP 的合法 ID）当成「没有值」，
+    于是永远走 CLI 兜底，信号缓存形同虚设，白做了。
+
+    ## 关键认知：`codec=0` 是合法值
+
+    AVDTP 里 `0x00` 就是 SBC —— 最常见的编码器。用
+    `if t.get("codec")` 判断会把 0 当假值，必须用
+    `is not None`。
+    """
+    import io as _io
+    import btcache
+    import transport
+
+    def cache_branch(cache):
+        """复刻 main.py `_read_codec()` 里路径 0 的判断逻辑。"""
+        if cache is None:
+            return None
+        macs = cache.connected_macs()
+        if not macs:
+            return None
+        t = cache.transport_for(macs[0])
+        # 关键：必须用 is not None，不能用真值判断（codec=0 是 SBC）
+        if not (t and t.get("codec") is not None and transport is not None):
+            return None
+        info = transport.summarize(
+            codec_id=t.get("codec"), state=t.get("state", ""),
+            volume=t.get("volume"))
+        if info and info.get("codec"):
+            return info
+        return None
+
+    DEV = "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF"
+
+    # 场景 1：完整数据
+    c1 = btcache.StateCache()
+    btcache.route_signal(c1, DEV, "", "PropertiesChanged",
+                         ["org.bluez.Device1", {"Connected": True}, []])
+    btcache.route_signal(c1, DEV + "/fd0", "", "PropertiesChanged",
+                         ["org.bluez.MediaTransport1",
+                          {"State": "active", "Codec": 0, "Volume": 64}, []])
+    r = cache_branch(c1)
+    check("完整数据返回编码器", r is not None and r.get("codec") == "SBC", str(r))
+
+    # 场景 2：只有 state（协商中）→ 必须走 CLI 兜底
+    c2 = btcache.StateCache()
+    btcache.route_signal(c2, DEV, "", "PropertiesChanged",
+                         ["org.bluez.Device1", {"Connected": True}, []])
+    btcache.route_signal(c2, DEV + "/fd0", "", "PropertiesChanged",
+                         ["org.bluez.MediaTransport1", {"State": "pending"}, []])
+    check("只有 state 时不提前返回（走 CLI 兜底）",
+          cache_branch(c2) is None, str(cache_branch(c2)))
+
+    # 场景 3：没有 transport
+    c3 = btcache.StateCache()
+    btcache.route_signal(c3, DEV, "", "PropertiesChanged",
+                         ["org.bluez.Device1", {"Connected": True}, []])
+    check("无 transport 时返回 None", cache_branch(c3) is None, "")
+
+    # 场景 4：没有连接设备
+    check("无连接设备返回 None", cache_branch(btcache.StateCache()) is None, "")
+
+    # 场景 5：codec=0（SBC）不能被当成「没有值」
+    c5 = btcache.StateCache()
+    btcache.route_signal(c5, DEV, "", "PropertiesChanged",
+                         ["org.bluez.Device1", {"Connected": True}, []])
+    btcache.route_signal(c5, DEV + "/fd0", "", "PropertiesChanged",
+                         ["org.bluez.MediaTransport1", {"Codec": 0}, []])
+    r5 = cache_branch(c5)
+    check("codec=0 被识别为 SBC（不是空）",
+          r5 is not None and r5.get("codec") == "SBC", str(r5))
+
+    # ---- 源码层面：不能用真值判断 codec ----
+    src = _io.open("main.py", encoding="utf-8").read()
+    i = src.find("路径 0：信号缓存")
+    seg = src[i:i + 1400] if i > 0 else ""
+    check("用 is not None 判断 codec（不用真值判断）",
+          't.get("codec") is not None' in seg, "")
+
+    # ---- clear() 必须重置事件计数 ----
+    c6 = btcache.StateCache()
+    btcache.route_signal(c6, DEV, "", "PropertiesChanged",
+                         ["org.bluez.Device1", {"Connected": True}, []])
+    check("clear 前 events > 0", c6.stats()["events"] > 0, "")
+    c6.clear()
+    check("clear 后 events 归零", c6.stats()["events"] == 0,
+          str(c6.stats()))
+    check("clear 后 available 为假", c6.available() is False, "")
+
+
 def main():
     for fn in (test_dbus_writer_alignment,
                test_dbus_signature_and_string_roundtrip,
@@ -946,7 +1047,8 @@ def main():
                test_bluez_signal_cache,
                test_signal_wire_format_end_to_end,
                test_signal_watcher_does_not_desync,
-               test_nested_signature_decoding):
+               test_nested_signature_decoding,
+               test_codec_cache_fallback_boundaries):
         try:
             fn()
         except Exception as e:  # noqa: BLE001

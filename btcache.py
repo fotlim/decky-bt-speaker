@@ -231,12 +231,22 @@ class StateCache:
             }
 
     def clear(self):
+        """清空所有缓存（插件卸载 / 重连时调用）。
+
+        ⚠️ `_events` 也要重置：它的语义是「**当前这次订阅**收到了多少
+        事件」。如果 clear 后还留着旧计数，`available()` 会在新连接
+        还没收到任何信号时就返回 True —— 那会让调用方以为信号在工作，
+        从而跳过 CLI 兜底路径，拿到空数据。
+
+        `_alive` 一起归 False，等新事件到达再置真。
+        """
         with self._lock:
             self._adapter.clear()
             self._devices.clear()
             self._players.clear()
             self._transports.clear()
             self._alive = False
+            self._events = 0
 
 
 def route_signal(cache, path, interface, member, body):
