@@ -467,6 +467,7 @@ feat!: drop the full page and put everything in the QAM panel (v3.8.3)
 | `tests_perf.py` | 811 | 结构回归（防功能丢失、防性能退化） |
 | `tests_dbus.py` | 620 | D-Bus 线格式（字节级，141 项检查）|
 | `tests_fakebus.py` | 330 | 按规范造 D-Bus 消息字节（测试辅助，不进包）|
+| `tests_boot.py` | 250 | **真的启动一次**：`_main` + 全部 48 个 RPC |
 | `tests_rpc.py` | 319 | RPC 冒烟 |
 | `tests_store.py` | 226 | 商店合规（plugin.json、文件名 ASCII 等） |
 | `tests_i18n.py` | 191 | 中英 key 对齐 + 无硬编码中文 |
@@ -796,6 +797,32 @@ AVDTP 里 `0x00` 就是 SBC —— 最常见的编码器。
 > 这类「0 是合法值」的坑在协议代码里很常见：
 > `Duration=0`、`Volume=0`、`Codec=0` 都是有效值，
 > 只有明确的哨兵值（如 `0xFFFFFFFF`）才表示「未知」。
+
+#### 坑 25：拆分模块时，方法体不变但全局名查找位置变了
+
+把 48 个 RPC 从 `main.py` 搬到 `rpc_mixins.py` 时，方法的**代码一行没改**,
+但它们查找全局名的位置变了 —— 原来查 `main` 的命名空间，
+现在查 `rpc_mixins` 的。
+
+实测漏了 **21 个**模块级名字（`asyncio` / `bt` / `eq` / `os` / `time` /
+各领域模块 / `DEFAULT_SETTINGS` / `_setting_ok` / `_ERR`）。
+
+**为什么八套测试全都没抓到**：Python 只在**运行时**才解析全局名。
+`import rpc_mixins` 不报错、继承不报错，只有**真的调用**那个 RPC
+才抛 `NameError` —— 48 个全崩。
+
+而 `tests_rpc.py` 虽然逐个调了 RPC，但它是**拆分之前**写的
+（那时方法还在 `main.py` 里），且注释写着「不跑 `_main`」——
+所以从未真正启动过一次。
+
+> **教训**：重构之后要问的不是「测试还过吗」，而是
+> **「有没有测试曾经覆盖过被改动的执行路径」**。
+> 这个项目有八套测试、几千行断言，但没有一套真的启动过插件。
+
+**现在的防护**：
+- `tests_boot.py` 真的构造 `Plugin`、跑 `_main()`、调全部 48 个 RPC
+- `test_mixins_have_all_module_globals` 用 AST 静态比对
+  「裸名字读取 − 导入 − 局部赋值 − 内建」
 
 ## 9. 已知问题
 
