@@ -814,6 +814,114 @@ def test_signal_watcher_does_not_desync():
     w.stop()
 
 
+def test_nested_signature_decoding():
+    """v3.9.0：嵌套签名 `a{sa{sv}}` 必须能正确解码。
+
+    ## 这个 bug 有两层
+
+    `InterfacesAdded` 的签名是 `oa{sa{sv}}` —— 一个**字典的值又是字典**。
+
+    ### 第一层：复合类型被当标量处理
+
+    `_decode_dict` 原来只处理 `vch == "v"`（变体），其他情况走
+    `_decode_one(reader, vch)`。但嵌套字典的值类型是 `a{sv}` ——
+    一个以 `a` 开头的**复合类型**，`_decode_one` 只认标量，
+    遇到 `a` 返回 `None`。
+
+    于是解出来是 `{'org.bluez.Device1': None, '<垃圾字节>': None}` ——
+    值没被消费，读指针停在错误位置，后续把 body 字节当成新键继续读。
+
+    ### 第二层：括号没配对
+
+    提取字典的 key/value 签名时用了 `sig.find("}", i + 2)`。
+    但 `a{sa{sv}}` 里有**两个** `}`：
+
+        a { s a { s v } }
+        ^ ^       ^
+        | |       └── 内层的，位置 7
+        | └── 外层的，位置 9
+
+    `find` 命中内层那个，kv 被截成 `'sa{sv'` —— 少了收尾的 `}`。
+
+    ## 后果
+
+    `InterfacesAdded` 完全失效（新设备不会进缓存），而且**不报错**。
+    真机上表现为「刚配对的设备不显示」，但已有设备正常 ——
+    这种「部分功能静默失效」最难排查。
+
+    ## 为什么这个测试必须存在
+
+    这两层 bug 都**不会抛异常**：字节总能凑出「一个字典」，
+    只是内容全错。断言「没抛异常」毫无意义，必须断言**具体值**。
+    """
+    import struct
+    import tests_fakebus as FB
+    import btcache
+    import btsignal
+    import dbusmini
+
+    # ---- 1. 括号配对：嵌套签名要匹配到外层 ----
+    check("a{sv} 配对位置正确",
+          btsignal._match_brace("a{sv}", 1) == 4,
+          str(btsignal._match_brace("a{sv}", 1)))
+    # a{sa{sv}} 长度 9：索引 1 是外层 {，索引 4 是内层 {，
+    # 内层 } 在 7，外层 } 在 8。必须配到 8（外层）。
+    check("a{sa{sv}} 配到外层而非内层",
+          btsignal._match_brace("a{sa{sv}}", 1) == 8,
+          str(btsignal._match_brace("a{sa{sv}}", 1)))
+    check("不配对的签名返回 -1",
+          btsignal._match_brace("a{sv", 1) == -1, "")
+
+    # ---- 2. 造一条真实的 InterfacesAdded ----
+    inner = b""
+    for key, vsig, val in (("Connected", "b", True), ("Name", "s", "LIBERTYLIN")):
+        inner = FB._align(inner, 8)
+        inner = FB._write_string(inner, key)
+        inner = FB._write_variant(inner, vsig, val)
+
+    outer = b""
+    outer = FB._align(outer, 8)
+    outer = FB._write_string(outer, "org.bluez.Device1")
+    outer = FB._align(outer, 4)
+    outer += struct.pack("<I", len(inner))
+    outer = FB._align(outer, 8)
+    outer += inner
+
+    body = FB._write_string(b"", "/org/bluez/hci0/dev_14_F6_D8_33_D4_42")
+    body = FB._align(body, 4)
+    body += struct.pack("<I", len(outer))
+    body = FB._align(body, 8)
+    body += outer
+
+    raw = FB.build_signal("/org/bluez/hci0/dev_14_F6_D8_33_D4_42",
+                          "org.freedesktop.DBus.ObjectManager",
+                          "InterfacesAdded", "oa{sa{sv}}", body)
+    msg = dbusmini._parse_message(raw[:16], raw[16:])
+
+    watcher = btsignal.SignalWatcher(None)
+    decoded = watcher._decode_body(msg)
+
+    # ---- 3. 断言具体值（不是只断言没抛异常）----
+    check("解出对象路径",
+          decoded[0] == "/org/bluez/hci0/dev_14_F6_D8_33_D4_42", str(decoded[0]))
+    ifaces = decoded[1] if len(decoded) > 1 else {}
+    check("外层字典有 Device1", "org.bluez.Device1" in ifaces, str(ifaces))
+    props = ifaces.get("org.bluez.Device1") if isinstance(ifaces, dict) else None
+    check("内层是字典而不是 None", isinstance(props, dict), str(type(props)))
+    if isinstance(props, dict):
+        check("内层解出 Connected=True", props.get("Connected") is True, str(props))
+        check("内层解出 Name", props.get("Name") == "LIBERTYLIN", str(props))
+
+    # ---- 4. 能真正灌进缓存 ----
+    c = btcache.StateCache()
+    ok = btcache.route_signal(c, msg.path, msg.interface, msg.member, decoded)
+    check("InterfacesAdded 被路由", ok is True, "")
+    check("新设备进入缓存",
+          c.connected_macs() == ["14:F6:D8:33:D4:42"], str(c.connected_macs()))
+    check("缓存里的设备名正确",
+          c.device("14:F6:D8:33:D4:42").get("name") == "LIBERTYLIN", "")
+
+
 def main():
     for fn in (test_dbus_writer_alignment,
                test_dbus_signature_and_string_roundtrip,
@@ -837,7 +945,8 @@ def main():
                test_dimmer_restore_is_safe_when_not_dimmed,
                test_bluez_signal_cache,
                test_signal_wire_format_end_to_end,
-               test_signal_watcher_does_not_desync):
+               test_signal_watcher_does_not_desync,
+               test_nested_signature_decoding):
         try:
             fn()
         except Exception as e:  # noqa: BLE001

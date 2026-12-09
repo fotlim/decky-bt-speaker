@@ -284,6 +284,35 @@ class SignalWatcher:
             return ()
 
 
+def _match_brace(sig, start):
+    """从 `start`（指向 `{`）开始找配对的 `}`，返回其下标。
+
+    ⚠️⚠️ v3.9.0：不能用 `sig.find("}")`
+    -------------------------------------
+    嵌套签名 `a{sa{sv}}` 里有**两个** `}`：
+
+        a { s a { s v } }
+        ^ ^       ^
+        | |       └── 内层的，位置 7
+        | └── 外层的，位置 9
+        └── 起点
+
+    `sig.find("}", i + 2)` 会命中内层那个，于是 kv 被截成 `'sa{sv'` ——
+    少了收尾的 `}`，后续递归解析就全乱了。
+
+    必须做**配对计数**：遇到 `{` 加一，遇到 `}` 减一，归零时就是配对位置。
+    """
+    depth = 0
+    for i in range(start, len(sig)):
+        if sig[i] == "{":
+            depth += 1
+        elif sig[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
 def _decode_by_signature(reader, sig):
     """按签名解码 D-Bus body。
 
@@ -303,7 +332,8 @@ def _decode_by_signature(reader, sig):
             elem = sig[i + 1]
             # a{...} 是字典
             if elem == "{":
-                close = sig.find("}", i + 2)
+                # ⚠️ 必须配对匹配，不能用 find("}") —— 嵌套签名会命中内层
+                close = _match_brace(sig, i + 1)
                 if close < 0:
                     break
                 kv = sig[i + 2:close]
@@ -342,10 +372,31 @@ def _decode_one(reader, ch):
 
 
 def _decode_dict(reader, kv_sig):
-    """解码 `a{sv}` 这类字典。
+    """解码 `a{sv}` / `a{sa{sv}}` 这类字典。
 
     D-Bus 字典的线格式：4 字节字节长度 + 补齐到 8 + 元素序列。
     每个元素是 key, value（按 8 字节对齐的结构体）。
+
+    ⚠️⚠️ v3.9.0：`a{sa{sv}}`（`InterfacesAdded` 的签名）原来解错了
+    -----------------------------------------------------------------
+    原来只处理 `vch == "v"` 的变体，其他情况走 `_decode_one(reader, vch)`。
+    但嵌套字典的值类型是 `a{sv}` —— 一个**以 `a` 开头的复合类型**，
+    `_decode_one` 只认标量，遇到 `a` 返回 `None`。
+
+    于是 `InterfacesAdded` 解出来是：
+
+        {'org.bluez.Device1': None, '<一串垃圾字节>': None}
+
+    键被截断、值全空、还多出垃圾条目 —— 因为值没被正确消费，
+    读指针停在了错误位置，后续把 body 字节当成新键继续读。
+
+    后果：`InterfacesAdded` 完全失效（新设备不会进缓存），
+    而且**不报错** —— 又是静默失效。
+
+    ## 修复
+
+    值的类型如果是复合类型（`a` / `(` / `{`），递归调用
+    `_decode_by_signature` 处理完整类型，而不是丢给标量解码器。
     """
     # 数组长度前缀（字节数）
     nbytes = reader.u32()
@@ -353,7 +404,7 @@ def _decode_dict(reader, kv_sig):
     end = reader.pos + nbytes
     out = {}
     kch = kv_sig[0] if kv_sig else "s"
-    vch = kv_sig[1] if len(kv_sig) > 1 else "v"
+    vch = kv_sig[1:] if len(kv_sig) > 1 else "v"
     guard = 0
     while reader.pos < end and guard < 4096:
         guard += 1
@@ -361,8 +412,14 @@ def _decode_dict(reader, kv_sig):
             reader.align(8)
             key = _decode_one(reader, kch)
             if vch == "v":
+                # 变体：先读签名，再按签名解码
                 vsig = reader.signature()
                 val = _decode_by_signature(reader, vsig)
+                val = val[0] if len(val) == 1 else val
+            elif vch.startswith("a") or vch.startswith("(") or vch.startswith("{"):
+                # 复合类型（嵌套数组 / 结构体 / 字典）：
+                # 必须走完整的签名解码，不能当标量处理
+                val = _decode_by_signature(reader, vch)
                 val = val[0] if len(val) == 1 else val
             else:
                 val = _decode_one(reader, vch)
