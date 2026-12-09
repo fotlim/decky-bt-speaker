@@ -33,7 +33,7 @@ import { toaster } from "@decky/api";
 import { FaBluetooth, FaVolumeUp, FaVolumeMute } from "react-icons/fa";
 import { api } from "../backend";
 import { useSpeaker } from "../store";
-import { COLORS, RADIUS, SPACE, FONT, TONES } from "../theme";
+import { COLORS, RADIUS, FONT, TONES } from "../theme";
 import { Pill, errMsg } from "../components";
 import { ErrorBar, fixForError } from "./qam/ErrorBar";
 import { t } from "../i18n";
@@ -44,6 +44,7 @@ import { QamTabs, type QamTabDef } from "./qam/QamTabs";
 import { QamDevices } from "./qam/QamDevices";
 import { QamAudio } from "./qam/QamAudio";
 import { QamQuickBar } from "./qam/QamQuickBar";
+import { Marquee } from "./qam/Marquee";
 import { QamMore } from "./qam/QamMore";
 
 type QamTab = "play" | "devices" | "audio" | "more";
@@ -429,40 +430,74 @@ function QamPlay({
     <>
       {/* 正在播放：纯信息卡片。
           ⚠️ 这里**不放音量按钮** —— 下面已经有一整排主音量调节，
-          同一个面板里两套音量控件既重复又让人分不清哪个管什么。 */}
+          同一个面板里两套音量控件既重复又让人分不清哪个管什么。
+
+          v3.9.0 视觉重构（415px 窄屏信息层级）：
+          --------------------------------------
+          1. **顶部微状态栏**：呼吸圆点 + 设备名 + 右侧紧凑胶囊
+             （编码器 · 延迟），一眼扫清「连的是谁、用什么在传」
+          2. **长标题低速滚动**：415px 里长歌名会撑变形，用 CSS 动画
+             做单行横向滚动（悬停不触发，手柄场景没有 hover）
+          3. **未知时长优雅降级**：对端报 0xFFFFFFFF 时不画僵硬的空进度条，
+             改成脉冲细线 + 已播时间 */}
       {state.live ? (
         <div style={{
-          margin: "4px 0 6px", padding: "10px 12px", borderRadius: RADIUS.sm,
+          margin: "4px 0 6px", padding: "9px 11px", borderRadius: RADIUS.sm,
           background: TONES.accent.bg, border: `1px solid ${TONES.accent.border}`,
         }}>
-          <div style={{ display: "flex", alignItems: "center", gap: SPACE.md, marginBottom: 6 }}>
+          {/* ---- 微状态栏 ---- */}
+          <div style={{
+            display: "flex", alignItems: "center", gap: 6,
+            marginBottom: 7, minWidth: 0,
+          }}>
             <span style={{
               width: 7, height: 7, borderRadius: RADIUS.full, background: COLORS.ok,
               flexShrink: 0,
-              // 播放中常亮，暂停时变暗
+              // 播放中呼吸，暂停时静止变暗
+              animation: state.track?.status === "playing" ? "btPulse 2.4s ease-in-out infinite" : "none",
               opacity: state.track?.status === "playing" ? 1 : 0.4,
             }} />
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{
-                fontSize: FONT.small, color: COLORS.text, fontWeight: 600,
-                whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
-              }}>
-                {state.track?.title || t("qam.playing", { name: state.live.name })}
-              </div>
-              <div style={{
-                fontSize: FONT.caption, color: COLORS.sub, marginTop: 1,
-                whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
-              }}>
-                {state.track?.artist
-                  ? (state.track.album
-                      ? `${state.track.artist} · ${state.track.album}`
-                      : state.track.artist)
-                  : state.live.name}
-              </div>
+            <div style={{
+              flex: 1, minWidth: 0, fontSize: FONT.caption, color: COLORS.sub,
+              whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
+            }}>
+              {state.live.name}
             </div>
-            <Pill tone="accent">
-              {state.track?.status_label || t("qam.externalSource")}
-            </Pill>
+            {/* 紧凑胶囊：编码器 · 延迟。拿不到就整块不渲染，不留空占位 */}
+            {(state.codec?.codec || state.settings?.latency_profile) && (
+              <div style={{
+                display: "flex", alignItems: "center", gap: 3, flexShrink: 0,
+                fontSize: 10, color: COLORS.dim,
+                padding: "1px 5px", borderRadius: RADIUS.sm,
+                background: COLORS.surface,
+                fontVariantNumeric: "tabular-nums",
+              }}>
+                {state.codec?.codec && <span>{state.codec.codec}</span>}
+                {state.codec?.codec && state.settings?.latency_profile && (
+                  <span style={{ opacity: 0.5 }}>·</span>
+                )}
+                {state.settings?.latency_profile && (
+                  <span>{t("lat." + state.settings.latency_profile)}</span>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* ---- 曲目 ---- */}
+          <div style={{ minWidth: 0, marginBottom: 6 }}>
+            <Marquee text={
+              state.track?.title || t("qam.playing", { name: state.live.name })
+            } />
+            <div style={{
+              fontSize: FONT.caption, color: COLORS.sub, marginTop: 1,
+              whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
+            }}>
+              {state.track?.artist
+                ? (state.track.album
+                    ? `${state.track.artist} · ${state.track.album}`
+                    : state.track.artist)
+                : (state.track?.status_label || t("qam.externalSource"))}
+            </div>
           </div>
 
           {/* 进度条 + 时间。
@@ -507,15 +542,34 @@ function QamPlay({
               </div>
             </div>
           ) : (state.track && (state.track.title || state.track.artist)) ? (
-            // 有曲目信息、只是没时长：显示已播时长 + 「时长未知」，
-            // 不要谎报「未提供曲目信息」
-            <div style={{
-              display: "flex", justifyContent: "space-between",
-              fontSize: FONT.caption, color: COLORS.dim,
-              fontVariantNumeric: "tabular-nums",
-            }}>
-              <span>{fmtMs(smoothPos)}</span>
-              <span>{t("qam.durationUnknown")}</span>
+            // 有曲目信息、只是没时长：显示**脉冲细线** + 已播时间 + 「时长未知」。
+            //
+            // ⚠️ 为什么不是空的静态进度条（v3.9.0）：
+            //    一条完全不动的空条会让人以为「卡住了」。脉冲线表达的是
+            //    「在播，但不知道还剩多久」—— 这比对端上报的 0xFFFFFFFF
+            //    诚实，也比假装有进度好。
+            <div>
+              <div style={{
+                height: 3, borderRadius: 2, background: "rgba(255,255,255,0.10)",
+                overflow: "hidden", position: "relative",
+              }}>
+                <div style={{
+                  position: "absolute", top: 0, left: 0,
+                  width: "25%", height: "100%",
+                  background: COLORS.accent,
+                  opacity: 0.75,
+                  borderRadius: 2,
+                  animation: "btPulseLine 2.6s ease-in-out infinite",
+                }} />
+              </div>
+              <div style={{
+                display: "flex", justifyContent: "space-between",
+                fontSize: FONT.caption, color: COLORS.dim, marginTop: 3,
+                fontVariantNumeric: "tabular-nums",
+              }}>
+                <span>{fmtMs(smoothPos)}</span>
+                <span>{t("qam.durationUnknown")}</span>
+              </div>
             </div>
           ) : (
             <div style={{ fontSize: FONT.caption, color: COLORS.dim }}>

@@ -1212,6 +1212,60 @@ def test_inhibit_released_when_idle():
         check("放锁时不亮屏（不调 exit）", False, "找不到放锁代码")
 
 
+
+def test_hero_card_visual():
+    """v3.9.0：播放页主视觉卡的三处改进。
+
+    415px 的 QAM 里，信息层级比装饰重要。三件事：
+
+      1. **微状态栏**：呼吸圆点 + 设备名 + 右侧紧凑胶囊（编码器 · 延迟）
+      2. **长标题低速滚动**：截断在 415px 里丢信息太狠，真实歌名常是
+         「末吉秀太 - 夏恋バスケット♪ (Instrumental Ver.)」，截断后认不出
+      3. **未知时长优雅降级**：对端报 0xFFFFFFFF 时不画僵硬的空进度条 ——
+         一条完全不动的空条让人以为「卡住了」，脉冲线表达「在播但不知多久」
+
+    ## 关键约束
+
+    - 滚动只在**确实溢出**时才启用（滚动短文字很傻）
+    - 手柄场景**没有 hover**，所以不能靠 `:hover` 触发
+    - 用 `transform: translateX` 而不是 `scrollLeft` 轮询（不占 JS 主线程）
+    """
+    import io as _io
+
+    mq = _io.open("src/views/qam/Marquee.tsx", encoding="utf-8").read()
+    st = _io.open("src/styles.ts", encoding="utf-8").read()
+    sp = _io.open("src/views/Speaker.tsx", encoding="utf-8").read()
+
+    # 1. Marquee 只在溢出时滚动
+    check("Marquee 测量是否溢出", "scrollWidth > box.clientWidth" in mq, "")
+    check("溢出才启用动画", 'overflow ? "btMarquee' in mq, "")
+
+    # 2. 用 transform 而不是 scrollLeft 轮询
+    check("滚动用 CSS 动画（不占主线程）",
+          "btMarquee" in st and "translateX" in st, "")
+    # ⚠️ 注意：`scrollWidth` 包含子串 `scrollLeft` 的判断要精确 ——
+    #    `"scrollLeft" not in mq` 是对的，但注释里提到它也会命中。
+    #    所以先剥掉注释行再判断。
+    _mq_code = "\n".join(
+        ln for ln in mq.splitlines() if not ln.strip().startswith(("//", "*", "/*"))
+    )
+    check("不用 scrollLeft 轮询", "scrollLeft" not in _mq_code, "")
+    check("不靠 hover 触发（手柄没有 hover）",
+          ":hover" not in _mq_code, "")
+
+    # 3. 未知时长用脉冲线，不是静态空条
+    check("未知时长有脉冲动画", "btPulseLine" in st, "")
+    check("脉冲线用在未知时长分支", "btPulseLine" in sp, "")
+    check("未知时长仍显示已播时间", 'fmtMs(smoothPos)' in sp, "")
+
+    # 4. 微状态栏：呼吸动画绑到播放状态
+    check("状态点用 btPulse 呼吸", "btPulse 2.4s" in sp, "")
+    check("暂停时停止动画", 'status === "playing" ? "btPulse' in sp, "")
+
+    # 5. 编码器胶囊：拿不到就不渲染，不留空占位
+    check("胶囊有条件渲染", "state.codec?.codec || state.settings?.latency_profile" in sp, "")
+
+
 def main():
     if not install_decky_stub():
         print("缺少 _decky_stub.py，无法导入 main")
@@ -1233,7 +1287,8 @@ def main():
                test_track_info_and_duration_are_separate_conditions,
                test_one_click_fix_and_focus_style,
                test_golden_fixtures,
-               test_inhibit_released_when_idle):
+               test_inhibit_released_when_idle,
+               test_hero_card_visual):
         fn()
     print()
     if FAILED:

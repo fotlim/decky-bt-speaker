@@ -28,6 +28,30 @@ const CSS = `
   to   { transform: rotate(360deg); }
 }
 
+/* v3.9.0：长歌名低速横向滚动。
+ *
+ * 节奏：前 8% 静止（让人先看清开头），滚到末尾后停一下再回卷。
+ * 14 秒一轮 + 开头停顿，比匀速循环舒服得多 —— 匀速滚动会让人一直
+ * 想追着看，在 415px 的面板里很累。
+ *
+ * 用 translateX 而不是 scrollLeft：不占 JS 主线程。
+ */
+@keyframes btMarquee {
+  0%, 8%   { transform: translateX(0); }
+  88%, 100% { transform: translateX(calc(-100% + 180px)); }
+}
+
+/* v3.9.0：未知时长时的脉冲细线。
+ *
+ * 对端报 0xFFFFFFFF（AVRCP 的「时长未知」）时不画僵硬的空进度条 ——
+ * 一条完全不动的空条会让人以为「卡住了」。脉冲线表达的是
+ * 「在播，但不知道还剩多久」。
+ */
+@keyframes btPulseLine {
+  0%   { transform: translateX(-100%); }
+  100% { transform: translateX(400%); }
+}
+
 /* 深色滚动条：默认的浅色条在深色界面上太刺眼 */
 .bt-scroll::-webkit-scrollbar {
   width: 8px;
