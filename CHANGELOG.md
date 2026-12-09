@@ -4,6 +4,143 @@
 
 ---
 
+## [3.9.3] - 2026-12-09
+
+**修掉一个每次启动都在报的配置错误，并解决「连上就断」**
+
+三个真机缺陷，都是装到 Deck 上才发现的。
+
+---
+
+### 一、`bluez5.roles` 带 `a2dp_source` 会让连接失败
+
+真机四组对照（对端 = Windows PC）：
+
+| `bluez5.roles` | 连接结果 |
+|---|---|
+| `"[ a2dp_sink ]"` | ✅ `Connection successful`，transport=1，稳定 30 秒以上 |
+| `"[ a2dp_sink hfp_ag ]"` | ✅ 也能连 |
+| `"[ a2dp_sink a2dp_source ]"` | ❌ `br-connection-create-socket` |
+| `"[ a2dp_sink a2dp_source hfp_ag ]"` | ❌ 同上 |
+| **完全无插件配置** | ❌ 同上 |
+
+差别就在多了 `a2dp_source`。原因：对端 PC 也是 Audio Source，两边都声明
+「我能当信源」，AVDTP 协商时出现角色歧义，BlueZ 报：
+
+```
+a2dp_select_capabilities() Unable to select SEP
+btd_service_connect() a2dp-source profile connect failed:
+    Device or resource busy
+```
+
+连上之后也会被本地主动断开（`Reason.Local`），每次稳定在连接后 4 秒。
+
+**修复**：只声明 `a2dp_sink`。代价是 Deck 不能再当音源（不能推给蓝牙耳机），
+但这正是插件的目标 ——「把 Steam Deck 变成蓝牙音箱」。
+
+### 二、配置模板改了，旧文件永远不更新
+
+`WP_CONF_TEMPLATE` 里早就写对了 `roles`，但 Deck 上的实际文件还是旧版。
+
+`apply()` 只在用户点「应用调优」时才调，**启动时不写**。于是老用户的
+配置文件永远停在安装当天的版本。
+
+**修复**：新增 `ensure_current()`，启动时比对现有文件与当前模板，
+不一致就重写并重启 WirePlumber。
+
+真机验证（故意写回旧值，重启插件）：
+
+```
+=== 部署前 ===
+bluez5.roles = "[ a2dp_sink a2dp_source ]"
+
+=== 插件启动后 ===
+WirePlumber config is stale; rewriting .../50-bt-speaker.conf
+WirePlumber config refreshed; restarting it so the new roles take effect
+bluez5.roles = "[ a2dp_sink ]"
+```
+
+### 三、只有注释的配置文件会让 PipeWire 报错
+
+真机日志从 19:06 到 20:15 一直在刷：
+
+```
+pipewire: pw.conf: error loading config
+    '.../pipewire.conf.d/70-bt-speaker-combine.conf': 无效的参数
+```
+
+多输出同步功能**关闭**时，`build_combine_conf(False)` 仍然返回一个
+**全是注释**的文本，`apply()` 把它写进了配置目录。PipeWire 的 SPA-JSON
+解析器不把「只有注释的文件」当作空配置，而是报错。
+
+**修复**：关闭时返回 `None`（语义是「这个文件不应存在」），`apply()`
+负责删掉旧文件。
+
+部署后验证：目录里只剩 2 个配置文件，配置错误数为 **0**。
+
+### 四、重启 WirePlumber 会摧毁 A2DP transport
+
+用户报「每次切换音质重启 pipewire 就会丢掉连接设备，必须完全重新连接」。
+
+真机实测：
+
+```
+重启前：Bluetooth 已连=1  transport=1  蓝牙卡=1
+重启后：Bluetooth 已连=1  transport=0  蓝牙卡=0
+```
+
+设备仍显示已连接，但 A2DP 流没了。
+
+**修复**：`WpConfig.restart()` 之后检查并重建 —— 先等 WirePlumber 真正
+active（轮询，不是固定 sleep），再轮询等 transport 出现（最多 12 秒）。
+只有真的超时才报失败。
+
+第一版写的是「断开重连后固定等 2.5 秒」，真机上用户看到「弹出提示拒绝
+了，但是却成功连接」—— A2DP 协商要 5~8 秒，2.5 秒时还没好，被误判。
+
+### 缺陷汇总
+
+| # | 现象 | 根因 | 修复 |
+|---|---|---|---|
+| 1 | PC 连上 4 秒后断开 | `a2dp_source` 角色歧义 | 只声明 `a2dp_sink` |
+| 2 | 修了模板但用户机器上没变 | `apply()` 启动时不调用 | 新增 `ensure_current()` |
+| 3 | PipeWire 每次启动报配置错误 | 只有注释的文件无法解析 | 关闭时删文件 |
+| 4 | 切换音质后设备掉线 | 重启 WirePlumber 摧毁 transport | 轮询等待 + 自动重建 |
+| 5 | `_rebuild_a2dp_after_restart` 永远失败 | 调了 `WpConfig` 上不存在的 `device_action` | 注入 `bz` 实例 |
+| 6 | 「弹出提示拒绝了但实际连上了」 | 固定 2.5 秒太短，A2DP 协商需 5~8 秒 | 改轮询等待 |
+
+### 测试
+
+- `tests_offline.py` +9 项：combine 配置关闭时返回 `None`、`apply(False)`
+  删除文件、重复调用不报错、源码里已删掉注释返回分支
+- `tests_power.py` 39 → 51 项：A2DP 重建决策树（13 项）、配置自愈（12 项）
+
+### 已知限制（如实记录）
+
+连接稳定、transport 建立、A2DP 流可协商，但 `pactl` 里蓝牙卡的 profile
+始终只有 `off` 和 `audio-gateway`，**没有 `a2dp-sink`，因此没有 sink 节点，
+音频不会从 Deck 扬声器出来**。
+
+已定位根因在对端：PC 的 UUIDs 声明了 `Audio Sink`（0000110b），但它实际
+注册的 3 个 SEP 全是 `Audio Source`（0000110a）。PipeWire 的 bluez5 插件
+按 SEP 端点（不是 UUIDs）构建 profile 表，所以只生成 `audio-gateway`。
+
+`pw-dump` 直接证明：
+
+```
+设备 id: 34
+  profile: {'name': 'audio-gateway', 'priority': 256}
+  ← 只有这一个
+```
+
+九个假设逐个实验排除（`hfp_ag` / `a2dp_source` / `hw-volume` / `codecs` /
+延迟配置 / 最小配置 / EQ 滤镜 / `form-factor` / Deck 自身 Class），
+三种 profile 设置方式（`pactl` / `wpctl` / `pw-cli`）全部无效。
+
+完整调查记录见 `A2DP_SINK_INVESTIGATION.md`。
+
+---
+
 ## [3.9.0] - 2026-12-09
 
 **五个维度的第一批：降开销、提流畅、理逻辑、美界面、固底座**

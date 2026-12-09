@@ -1214,6 +1214,81 @@ done
 | 认不出的错误不翻译 | 宁可显示原文，也不给可能误导的指引 |
 | `RADIUS.full`(999) 保留给状态点 | 圆形是状态点的通用视觉语言 |
 
+#### 坑 33：只有注释的配置文件会让 PipeWire 报错
+
+功能关闭时为了「占位」写一个全是注释的文件到
+`~/.config/pipewire/pipewire.conf.d/`，PipeWire 的 SPA-JSON 解析器
+**不把它当作空配置**，而是报：
+
+```
+pw.conf: error loading config '.../70-bt-speaker-combine.conf': 无效的参数
+```
+
+而且这个错误**每次 pipewire 启动都刷一次**。
+
+**正确做法**：功能关闭就**删文件**，不要留占位注释。
+
+常态化的错误日志是一种技术债 —— 之后真的出错时没人会去看了。
+
+#### 坑 34：`bluez5.roles` 带 `a2dp_source` 会让连接失败
+
+四组真机对照（对端 = Windows PC）：
+
+| roles | 结果 |
+|---|---|
+| `[ a2dp_sink ]` | ✅ 成功，稳定 30s+ |
+| `[ a2dp_sink hfp_ag ]` | ✅ 也能连 |
+| `[ a2dp_sink a2dp_source ]` | ❌ `br-connection-create-socket` |
+| `[ a2dp_sink a2dp_source hfp_ag ]` | ❌ 同上 |
+
+原因：对端也是 Audio Source，两边都声明「我能当信源」，
+AVDTP 协商时出现角色歧义，BlueZ 报
+`a2dp_select_capabilities() Unable to select SEP`。
+
+连上也会被本地主动断开（`Reason.Local`），每次稳定在
+连接后 4 秒 —— 这个「4 秒」是很好的诊断特征。
+
+#### 坑 35：模板改对了，现场还是陈旧的
+
+`WP_CONF_TEMPLATE` 里早就写对了 `roles`，但 Deck 上的实际文件
+还是安装当天的版本 —— 因为 `apply()` 只在用户点「应用调优」
+时才调，**启动时不写**。
+
+这类 bug 跨了两层：**代码层是对的，部署层是陈旧的**。
+只看代码会认为「配置已经写对了」，只有去真机读文件才能发现。
+
+**修法**：启动时比对现有文件与当前模板，不一致就重写。
+配置文件也需要「自愈」。
+
+#### 坑 36：固定 sleep 判定迟线上的异步操作必然误报
+
+第一版写的是「断开重连后固定等 2.5 秒，再看 transport」。
+真机上用户看到：
+
+> 弹出提示拒绝了，但是却成功连接
+
+因为 A2DP 协商（AVDTP）耗时不定：快的 1 秒、慢的 5~8 秒。
+2.5 秒时还没好，被判定失败。
+
+**对用户来说，「误报失败」比「不报」更糟** —— 他会去做一堆
+不必要的操作（重新配对、重启手机、以为插件坏了）。
+
+**正确做法**：轮询等待目标状态出现，只有真的**超时**才报失败。
+
+#### 坑 37：类的方法归属搞错，`AttributeError` 被宽广的 `except` 吃掉
+
+`WpConfig._rebuild_a2dp_after_restart()` 里调了 `self.device_action(...)`，
+但 `device_action` 只存在于 `BlueZ` 类。每次都抛
+`AttributeError` 并被 `except Exception` 吞掉，返回 `True` ——
+**自动重建永远不会成功**，但日志里只有一行
+「重建失败，需要用户手动处理」。
+
+**教训**：
+1. 广签 `except Exception` 会把编程错误伪装成运行时故障
+2. 跨类调用要在同一个 commit 里验证方法存在（AST 检查比
+   运行时发现快得多）
+3. 注入依赖时要在 `__init__` 里显式接受，不要假设 `self` 上什么都有
+
 ---
 
 ## 10. 发布与 PR
