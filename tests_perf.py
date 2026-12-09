@@ -2609,6 +2609,115 @@ def test_every_mutation_refreshes_the_ui():
           not bad, "这些调用既不经过 act() 也不自己 refresh: %s" % bad)
 
 
+def test_error_codes_map_to_real_fix_actions():
+    """v3.9.0：错误条的一键修复必须映射到真实存在的 RPC。
+
+    ## 为什么需要
+
+    `bterr.py` 把 BlueZ 错误码翻译成人话 + 处置动作，但用户看完还得
+    自己去「设备」页找对应按钮。`ErrorBar.tsx` 加了「一键修复」：
+    按错误码直接调对应的 RPC。
+
+    这种「码 → 动作」的映射表最容易出的问题是**指向不存在的 RPC**：
+    后端改了方法名、或者当初就写错了，前端照样渲染按钮，点了报错。
+    而这条路径只有**真的出错时**才会走到，平时完全测不到。
+
+    ## 断言口径
+
+    1. 每个映射动作名，都要在 `backend.ts` 里真实存在
+    2. 映射表里不能有「等一等」类的码（`busy` / `timeout`）——
+       给个「重试」按钮只是把用户已经在做的事包了层壳
+    3. 后端确实回传了 `__bt_error_code__`
+    """
+    print("错误码一键修复映射")
+
+    import re as _re
+
+    eb = io.open("src/views/qam/ErrorBar.tsx", encoding="utf-8").read()
+    be = io.open("src/backend.ts", encoding="utf-8").read()
+
+    # ---- 1. 后端回传错误码 ----
+    rb = io.open("rpcbase.py", encoding="utf-8").read()
+    check("rpcbase 回传错误码字段", "__bt_error_code__" in rb, "")
+    check("rpcbase 回传 i18n key 字段", "__bt_error_key__" in rb, "")
+
+    # ---- 2. fixForError 存在 ----
+    check("ErrorBar 导出 fixForError", "export function fixForError" in eb, "")
+
+    # ---- 3. 映射的动作名在 backend.ts 里都存在 ----
+    #
+    # 从 fixForError 里抽出 handlers.onXxx 的用法，再对照 backend.ts 的导出
+    handlers = set(_re.findall(r"handlers\.(on[A-Z]\w+)", eb))
+    check("映射表引用了若干 handler", len(handlers) >= 3, str(sorted(handlers)))
+
+    # backend.ts 里导出的 api 方法名
+    api_names = set(_re.findall(r"^\s{2}(\w+)\s*[:(]", be, _re.M))
+    check("backend.ts 里能找到 api 方法", len(api_names) >= 10, str(len(api_names)))
+
+    # ---- 3b. handler 在 Speaker.tsx 里绑定的 api 调用必须存在 ----
+    #
+    # ⚠️ 不能用「handler 名去猜 api 名」（onPowerOn -> powerOn）。
+    # 实际绑定是：
+    #
+    #     onUnblockRfkill -> api.unblockRfkill()
+    #     onPowerOn       -> api.setPower(true)      ← 名字完全不同
+    #     onFixA2dp       -> api.fixA2dp(mac)
+    #     onRepair        -> api.repairDevice(mac)   ← 名字完全不同
+    #
+    # 所以要去 Speaker.tsx 里找 `onXxx: ... api.yyy(` 的实际绑定。
+    sp = io.open("src/views/Speaker.tsx", encoding="utf-8").read()
+    bound_apis = set()
+    missing = []
+    for h in sorted(handlers):
+        # 匹配 onXxx: ... api.foo(   （允许中间有 act(() => 之类）
+        mm = _re.search(r"%s:\s*[\s\S]{0,160}?api\.(\w+)\(" % h, sp)
+        if not mm:
+            missing.append((h, "(Speaker.tsx 里没有绑定)"))
+            continue
+        api_name = mm.group(1)
+        bound_apis.add(api_name)
+        if not _re.search(r"\b%s\b" % api_name, be):
+            missing.append((h, api_name))
+    check("每个 handler 都绑定到了真实存在的 api",
+          not missing, "缺失: %s" % missing)
+    check("绑定的 api 数量合理", len(bound_apis) >= 3, str(sorted(bound_apis)))
+
+    # ---- 4. 不该映射「等一等」类的码 ----
+    #
+    # 这几类错误没有可执行的修复动作，硬给按钮会误导。
+    for code in ("busy", "timeout", "pageTimeout"):
+        # 在映射表区域里找（fixForError 函数体内）
+        i = eb.find("export function fixForError")
+        j = eb.find("export function", i + 10)
+        body = eb[i:j if j > 0 else len(eb)]
+        check("不映射 %s（无修复动作）" % code,
+              '"%s"' % code not in body, "给「等一等」类错误加按钮会误导")
+
+    # ---- 5. 应该映射的码确实映射了 ----
+    i = eb.find("export function fixForError")
+    j = eb.find("export function", i + 10)
+    body = eb[i:j if j > 0 else len(eb)]
+    for code in ("adapterOff", "sepFailed", "createSocket"):
+        check("映射了 %s" % code, '"%s"' % code in body, "")
+
+    # ---- 6. 按钮文案走 i18n，不硬编码中文 ----
+    check("按钮文案用 i18n key（labelKey）",
+          "labelKey" in eb, "")
+    # 中文字符串字面量（排除注释）
+    code_only = "\n".join(ln for ln in eb.splitlines()
+                          if not ln.strip().startswith(("//", "*", "/*")))
+    # 逐行找「单行内完整」的字符串字面量。
+    # 不能用跨行正则 —— JSX 里的 `"` 会跨行匹配到下一个引号，
+    # 一开始写的 `r'"[^"]*[一-鿿][^"]*"'` 就因此误报。
+    cjk_literals = []
+    for ln in code_only.splitlines():
+        for m2 in _re.finditer(r'"([^"\\]*(?:\\.[^"\\]*)*)"', ln):
+            if _re.search(r"[\u4e00-\u9fff]", m2.group(1)):
+                cjk_literals.append(m2.group(1)[:40])
+    check("ErrorBar 里没有硬编码中文文案",
+          not cjk_literals, "硬编码: %s" % cjk_literals[:3])
+
+
 def main():
     if not install_decky_stub():
         print("缺少 _decky_stub.py，无法导入 main")
@@ -2646,6 +2755,7 @@ def main():
                test_end_to_end_signal_lifecycle,
                test_qam_structure_is_four_tabs_only,
                test_every_mutation_refreshes_the_ui,
+               test_error_codes_map_to_real_fix_actions,
                test_match_rules_have_no_path_namespace):
         fn()
     print()
