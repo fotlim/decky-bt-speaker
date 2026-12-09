@@ -114,7 +114,7 @@ def main():
             "tests_api.py", "tests_rpc.py", "tests_perf.py", "tests_store.py",
             "tests_dbus.py", "tests_fakebus.py", "tests_boot.py",
             "tests_power.py", "tests_keepalive.py",
-            "_decky_stub.py"}
+            "tests_frontend.py", "_decky_stub.py"}
     missing_modules = []
     for fn in os.listdir(ROOT):
         if fn.endswith(".py") and fn not in skip and fn not in packaged:
