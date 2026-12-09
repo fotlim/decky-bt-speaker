@@ -1,11 +1,14 @@
-# A2DP sink 缺失问题的调查记录（v3.9.2 后续）
+# A2DP sink 缺失问题的调查记录
+
+> 状态：**未解决**。连接稳定性已修复，但蓝牙 sink 节点始终不出现。
+> 最后更新：2026-12-09
 
 ## 当前已确认的事实
 
-### 1. 连接稳定性：已解决
+### 1. 连接稳定性：已解决（v3.9.2）
 
 `bluez5.roles = "[ a2dp_sink ]"`（单 sink，不带 `a2dp_source`）是唯一能稳定
-连接的配置。三组对照：
+连接的配置。四组对照：
 
 | roles | 连接结果 |
 |---|---|
@@ -14,8 +17,7 @@
 | `[ a2dp_sink a2dp_source hfp_ag ]` | ❌ `br-connection-create-socket` |
 | **完全无插件配置** | ❌ `br-connection-create-socket` |
 
-最后一行很重要：**没有插件配置连都连不上**，说明插件写入的配置是必需的，
-不是可有可无的优化。
+最后一行很重要：**没有插件配置连都连不上**，说明插件写入的配置是必需的。
 
 ### 2. 方向：双方都正确
 
@@ -24,17 +26,17 @@
 
 方向没有搞反。
 
-### 3. transport：能建立，但状态是 idle
+### 3. transport 能建立，但状态恒为 idle
 
 ```
 /org/bluez/hci0/dev_14_F6_D8_33_D4_42/sep55/fd0
   Codec = y 2          (AAC)
-  State = s "idle"     ← 不是 active
+  State = s "idle"     ← 60 秒监控里始终是 idle，没有变成 active
   Volume = q 127
   Delay = q 1630
 ```
 
-之前有一次观察到 `State = "active"`，那时 `pactl` 里也是 `sinks: 0`。
+（早期有一次观察到 `active`，但那时 `pactl` 里也是 `sinks: 0`。）
 
 ### 4. 蓝牙卡的 profile 列表只有两项
 
@@ -44,70 +46,188 @@ audio-gateway:  音频网关 (A2DP 信源 或 HSP/HFP 网关) (sinks: 0, sources
 Active Profile: audio-gateway
 ```
 
-**没有 `a2dp-sink` 这一项。** 注意这不是「选错了 profile」，而是这个 profile
-根本没出现在列表里。
-
-PipeWire 的 spa 库里有这些 profile 名字：
+**没有 `a2dp-sink` 这一项。** 强制设置会返回 `No such entity`：
 
 ```
-a2dp-sink          -> "High Fidelity Playback (A2DP Sink, codec %s)"
-a2dp-source        -> "High Fidelity ..."
-a2dp-duplex        -> "High Fidelity Duplex (A2DP Source/Sink, codec %s)"
-audio-gateway      -> "Audio Gateway (A2DP Source & HSP/HFP AG)"
+pactl set-card-profile bluez_card.XX a2dp-sink      -> No such entity
+pactl set-card-profile bluez_card.XX a2dp-sink-sbc  -> No such entity
+pactl set-card-profile bluez_card.XX a2dp_sink      -> No such entity
 ```
 
-`audio-gateway` 的描述是 **`A2DP Source & HSP/HFP AG`** —— 说明 PipeWire
-认为这个设备只能当 source / 网关，所以不提供 sink profile。
+### 5. `bluez5.profile = "off"` 与 `pactl` 的显示矛盾
 
-## 已排除的假设（逐个实验过）
+```
+wpctl inspect 100
+    bluez5.profile = "off"        ← PipeWire 内部认为没有激活任何 profile
+    device.form-factor = "unknown"
+    api.bluez5.icon = "computer"
 
-| 假设 | 实验 | 结果 |
-|---|---|---|
-| `hfp_ag` 干扰 | roles 去掉 hfp_ag | 仍只有 audio-gateway |
-| `a2dp_source` 干扰 | roles 只留 a2dp_sink | 连接稳定了，但 sink 仍 0 |
-| `hw-volume` 配置干扰 | 完全移除 hw-volume 行 | sink 仍 0 |
-| `bluez5.codecs` 限制 | 移除 55-bt-speaker-quality.conf | sink 仍 0 |
-| 延迟配置干扰 | 移除 70-bt-speaker-latency.conf | sink 仍 0 |
-| 最小配置 | 只留 `roles` 一行 | sink 仍 0 |
-| 插件配置写错 | 完全移除所有配置 | 连都连不上（配置是必需的）|
+pactl list cards
+    Active Profile: audio-gateway  ← 但 pactl 显示这个
+```
 
-**结论：sink 缺失与插件配置无关。**
+两者不一致，说明 profile 切换实际上失败了。
 
-## 当前最可能的解释（待验证）
+### 6. PipeWire 的 spa 库里有 `a2dp-sink` 这个 profile
 
-`transport` 的 `State` 一直是 `idle`，而 PipeWire 的 A2DP sink 节点
+```
+/usr/lib/spa-0.2/bluez5/libspa-bluez5.so
+  a2dp-sink          -> "High Fidelity Playback (A2DP Sink, codec %s)"
+  a2dp-source        -> ...
+  a2dp-duplex        -> "High Fidelity Duplex (A2DP Source/Sink, codec %s)"
+  audio-gateway      -> "Audio Gateway (A2DP Source & HSP/HFP AG)"
+```
+
+`audio-gateway` 的描述是 **`A2DP Source & HSP/HFP AG`** —— PipeWire 认为这个
+设备只能当 source / 网关，所以不提供 sink profile。
+
+`device.form-factor` 的合法值：`unknown` / `headset` / `hands-free` /
+`microphone` / `speaker` / `loudspeaker` / `headphones` / `portable` / `hifi`。
+
+## 已排除的假设（九个，全部实验过）
+
+| # | 假设 | 实验 | 结果 |
+|---|---|---|---|
+| 1 | `hfp_ag` 干扰 | roles 去掉 hfp_ag | 仍只有 audio-gateway |
+| 2 | `a2dp_source` 干扰 | roles 只留 a2dp_sink | 连接稳定了，sink 仍 0 |
+| 3 | `hw-volume` 配置干扰 | 完全移除 hw-volume 行 | sink 仍 0 |
+| 4 | `bluez5.codecs` 限制 | 移除 55-bt-speaker-quality.conf | sink 仍 0 |
+| 5 | 延迟配置干扰 | 移除 70-bt-speaker-latency.conf | sink 仍 0 |
+| 6 | 最小配置 | 只留 `roles` 一行 | sink 仍 0 |
+| 7 | EQ 滤镜干扰 | 移除 pipewire.conf.d 里三个配置 | sink 仍 0 |
+| 8 | `device.form-factor` | 规则强制改成 `speaker` | sink 仍 0 |
+| 9 | Deck 的蓝牙 Class | 改成 `0x200414`（Loudspeaker）| sink 仍 0 |
+
+反向对照：完全移除所有插件配置后，连都连不上（`br-connection-create-socket`）。
+
+**结论：sink 缺失与插件配置无关，也与 Deck 自身的 Class 无关。**
+
+## 当前最可能的解释
+
+`transport State` 一直是 `idle`，而 PipeWire 的 A2DP sink 节点
 （`bluez_input.*`）可能是**按需创建**的 —— 只有对端真的开始推流时才创建。
 
-`pw-dump` 里没有任何 `bluez_input` 节点，`pactl` 里没有蓝牙 sink，
-两者一致，都指向「还没有音频流进来」。
+证据：
+- `pw-dump` 里没有任何 `bluez_input` 节点
+- `pactl` 里没有蓝牙 sink
+- `api.bluez5.transport` 属性不存在（没有节点持有 transport）
+- 60 秒监控里 transport 始终 idle
 
-所以下一步的验证需要**在 PC 上真的播放音频**，然后立刻观察：
+60 秒监控期间我请用户播放音频，transport 仍是 idle —— 说明 **PC 侧没有把
+音频路由到 Deck**。
 
-```bash
-# PC 开始播放后立刻执行
-busctl --system get-property org.bluez \
-  /org/bluez/hci0/dev_14_F6_D8_33_D4_42/sep55/fd0 \
-  org.bluez.MediaTransport1 State      # 期望变成 "active"
+## 下一步要验证的方向
 
-pactl list short sinks | grep bluez    # 期望出现蓝牙 sink
-pw-dump | grep -c bluez_input          # 期望 > 0
-```
+### A. 确认 PC 是否真的在推流（最关键，需要用户配合）
 
-## 如果播放时 transport 变成 active 但 sink 仍不出现
+在 PC 的「声音设置」里检查：
+1. 输出设备列表里**有没有** Deck（LIBERTYLIN / Steam Deck）
+2. 如果有，**手动选中它**，然后播放音频
 
-那就说明 PipeWire 确实没有为这个对端生成 sink profile，方向要转向：
+PC 不会自动把音频切到一台「电脑」类设备上 —— 即使 Deck 声明了 A2DP sink
+能力，也需要用户手动选。
 
-1. `device.form_factor = "unknown"` —— PC 上报的 form factor 是 unknown，
-   PipeWire 可能因此不给 sink profile
-2. `api.bluez5.class = "0x2e410c"` —— 这个 class 的 minor device class
-   可能被 PipeWire 判成「网关」
-3. PipeWire 的 `bluez5.enable-msbc` / `bluez5.enable-hw-volume` 等开关
+### B. 如果 PC 侧选了 Deck 但 transport 仍 idle
+
+那问题在 BlueZ 的 AVDTP 协商。要抓的是：
+- `transport State` 是否变成 `active`
+- `bluez5.profile` 是否从 `off` 变成 `a2dp-sink`
+- PipeWire 是否创建了 `bluez_input.*` 节点
+
+### C. 如果 transport 变 active 但 sink 仍不出现
+
+方向转向 PipeWire 的 profile 生成逻辑：
+- `device.form-factor = unknown` 是否阻止 sink profile 生成
+- 需要看 PipeWire 源码里 `bluez5-device.c` 的 profile 表构建条件
 
 ## 给用户的测试步骤
 
 1. PC 连上 Deck（蓝牙设置里配对）
-2. **在 PC 上真的播放一段音频**（音乐、视频都行）
-3. 观察 Deck 扬声器有没有声音
-4. 如果没有，请告诉我 —— 我会在那一刻抓取 transport 状态
+2. **打开 PC 的声音设置，看输出设备列表里有没有 Deck**
+3. 如果有，**手动选中它**
+4. 播放音频
+5. 告诉我：
+   - PC 的输出设备列表里有没有 Deck？
+   - 选中后 Deck 扬声器有没有声音？
 
 「连上」和「有声音」是两件事，现在只解决了前者。
+
+## 决定性证据（2026-12-09 20:30）
+
+`pw-dump` 显示这台设备**只有一个 profile**：
+
+```
+设备 id: 34
+  profile: {
+    'index': 65536,
+    'name': 'audio-gateway',
+    'description': '音频网关 (A2DP 信源 或 HSP/HFP 网关)',
+    'available': 'yes',
+    'priority': 256,
+    'save': False
+  }
+```
+
+**PipeWire 只生成了 `audio-gateway`，根本没有生成 `a2dp-sink` 这一项。**
+
+这不是「profile 选错了」，而是「profile 没被创建」。所以：
+
+- `pactl set-card-profile ... a2dp-sink` -> `No such entity`（因为不存在）
+- `wpctl set-profile 100 1` -> 无效（1 对应的就是 audio-gateway）
+- `pw-cli set-param ... device.profile.name` -> 不支持
+
+**在 PipeWire 的 bluez5 插件枚举设备的那一刻，它就已经判定这台设备只能当
+source / 网关，之后无论怎么设都改不了。**
+
+## 为什么 PipeWire 会这样判定
+
+设备属性里：
+
+```
+api.bluez5.icon = "computer"
+api.bluez5.class = "0x2e410c"      (major device = Computer, minor = Laptop)
+device.form-factor = "unknown"
+```
+
+而 PipeWire 的 bluez5 插件是**按对端设备上报的能力**构建 profile 表的。
+PC 上报的 3 个 SEP 全是 `Audio Source`（`0000110a`），没有 `Audio Sink`。
+
+这意味着：**在 PC 的 A2DP 能力表里，它只声明了「我能发送音频」，没有声明
+「我能接收音频」**。PipeWire 因此认为这个对端只适合当 source，于是只给
+`audio-gateway`（A2DP Source & HSP/HFP AG）。
+
+换句话说：**Deck 的 sink 能力是有的（注册了 A2DPSink 端点），但 PipeWire
+因为对端没声明 sink 能力，就不生成 sink profile。**
+
+这是一个 PipeWire 的设计选择：一个 profile 需要双方都具备对应角色才可用。
+
+## 这条线索指向的根因
+
+问题可能不在 Deck，而在 **PC 侧蓝牙栈上报的能力**。Windows 的蓝牙 A2DP
+通常同时声明 source 和 sink（这样它才能连耳机也能连音箱）。
+
+但这里 PC 只上报了 3 个 Audio Source SEP，没有 Audio Sink SEP。
+
+可能的原因：
+1. PC 侧确实不支持 A2DP sink（少见，Windows 一般支持）
+2. PC 连 Deck 时因为某种原因只协商了 source 方向
+3. BlueZ 缓存了对端旧的能力记录
+
+第 3 点值得试：**清除 BlueZ 对该设备的缓存**（`/var/lib/bluetooth/<adapter>/<device>/`），
+然后重新配对，让 PC 重新上报完整能力。
+
+## 临时绕过方案（如果一直修不好）
+
+在 Deck 上手动切 profile 是行不通的（`No such entity`）。但可以试：
+
+```bash
+# 用 wpctl 直接设置设备 profile（需要 profile id）
+wpctl set-profile 100 1
+```
+
+或者用 PipeWire 的低级接口：
+```bash
+pw-cli set-param 100 Props '{ device.profile.name = "a2dp-sink" }'
+```
+
+这两个都还没试过，是下一步的实验方向。
