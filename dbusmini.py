@@ -188,9 +188,21 @@ def build_message(msg_type, serial, fields, body=b""):
 
 
 class Message:
-    """解析后的消息头 + 原始 body。"""
+    """解析后的消息头 + 原始 body。
 
-    __slots__ = ("type", "serial", "reply_serial", "signature", "error_name", "body")
+    ⚠️ v3.9.0：补上 `path` / `interface` / `member` / `sender`。
+
+    原来只有 `type` / `serial` / `reply_serial` / `signature` /
+    `error_name` / `body` —— 因为那时只用「发调用等回复」，
+    回复消息不需要知道自己是哪个 member。
+
+    但**信号**必须靠 `member` 才能分派（`PropertiesChanged` /
+    `InterfacesAdded` / `InterfacesRemoved` 处理方式完全不同），
+    靠 `path` 才知道是哪个设备的。所以订阅信号前必须把它们解出来。
+    """
+
+    __slots__ = ("type", "serial", "reply_serial", "signature", "error_name",
+                 "body", "path", "interface", "member", "sender")
 
     def __init__(self):
         self.type = 0
@@ -199,6 +211,11 @@ class Message:
         self.signature = ""
         self.error_name = ""
         self.body = b""
+        # v3.9.0：信号分派需要
+        self.path = ""
+        self.interface = ""
+        self.member = ""
+        self.sender = ""
 
     def reader(self):
         return Reader(self.body)
@@ -252,6 +269,15 @@ def _parse_message(head, payload):
             msg.signature = val
         elif code == _F_ERROR_NAME:
             msg.error_name = val
+        # v3.9.0：信号的三个必需字段（分派靠 member，定位靠 path）
+        elif code == _F_PATH:
+            msg.path = val
+        elif code == _F_INTERFACE:
+            msg.interface = val
+        elif code == _F_MEMBER:
+            msg.member = val
+        elif code == _F_SENDER:
+            msg.sender = val
     return msg
 
 

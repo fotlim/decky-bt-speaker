@@ -637,6 +637,111 @@ def test_bluez_signal_cache():
     w3.stop()
 
 
+def test_signal_wire_format_end_to_end():
+    """v3.9.0：用真实线格式造 BlueZ 信号，走完整解码链路。
+
+    ## 为什么要有这个（而不只是测 btcache 的纯逻辑）
+
+    `dbusmini._parse_message` 和 `btsignal._decode_by_signature` 都是
+    **手写线格式解析器**（这个项目不依赖 dbus-python，因为 Decky 的
+    Python 是冻结的）。手写解析器最容易在**对齐**上出错，而这类错误在
+    真机上表现为「设备明明连着，缓存说没连」。
+
+    `tests_fakebus.py` 按 D-Bus 规范造消息字节，喂给解析器 ——
+    不需要 socket，不需要真机，就能把对齐问题暴露出来。
+
+    ## 这个测试已经抓到两个真实 bug
+
+    1. `dbusmini.Writer.value` 把 `b` 写成 1 字节（应为 4 字节 uint32）
+       → 接收方按 4 字节对齐读，`True` 解出来是 `False`
+
+    2. `dbusmini.Message` 根本没有 `path` / `interface` / `member` 字段
+       → 信号订阅写好了却分派不了，所有信号会被静默丢弃
+
+    第 2 个尤其危险：它不会报错，只会「什么都不发生」—— 在真机上
+    看起来就是「信号订阅没生效」，而实际原因是解析器把字段丢了。
+    """
+    import tests_fakebus as FB
+    import btcache
+    import btsignal
+    import dbusmini
+
+    def parse(raw):
+        return dbusmini._parse_message(raw[:16], raw[16:])
+
+    watcher = btsignal.SignalWatcher(btcache.StateCache())
+
+    # ---- 1. 消息头必须解出 path / interface / member ----
+    raw = FB.device_connected_signal("/org/bluez/hci0/dev_14_F6_D8_33_D4_42")
+    msg = parse(raw)
+    check("消息类型是 SIGNAL", msg.type == 4, str(msg.type))
+    check("解出 path",
+          msg.path == "/org/bluez/hci0/dev_14_F6_D8_33_D4_42", msg.path)
+    check("解出 interface",
+          msg.interface == "org.freedesktop.DBus.Properties", msg.interface)
+    check("解出 member", msg.member == "PropertiesChanged", msg.member)
+    check("解出签名", msg.signature == "sa{sv}as", msg.signature)
+
+    # ---- 2. body 解码 ----
+    body = watcher._decode_body(msg)
+    check("解出接口名", body[0] == "org.bluez.Device1", str(body[0]))
+    check("解出 Connected=True", body[1].get("Connected") is True, str(body[1]))
+    check("解出 Name", body[1].get("Name") == "LIBERTYLIN", str(body[1]))
+
+    # ---- 3. 路由进缓存 ----
+    c = btcache.StateCache()
+    ok = btcache.route_signal(c, msg.path, msg.interface, msg.member, body)
+    check("信号被路由", ok is True, "")
+    check("缓存记下连接",
+          c.connected_macs() == ["14:F6:D8:33:D4:42"], str(c.connected_macs()))
+
+    # ---- 4. 播放器状态信号 ----
+    raw2 = FB.player_status_signal(
+        "/org/bluez/hci0/dev_14_F6_D8_33_D4_42/avrcp/player0", "playing")
+    msg2 = parse(raw2)
+    check("播放器信号 member",
+          msg2.member == "PropertiesChanged", msg2.member)
+    btcache.route_signal(c, msg2.path, msg2.interface, msg2.member,
+                         watcher._decode_body(msg2))
+    check("缓存记下播放状态",
+          c.player_for("14:F6:D8:33:D4:42").get("status") == "playing", "")
+
+    # ---- 5. transport 信号（编码器）----
+    raw3 = FB.transport_signal(
+        "/org/bluez/hci0/dev_14_F6_D8_33_D4_42/fd0", "active", 0)
+    msg3 = parse(raw3)
+    btcache.route_signal(c, msg3.path, msg3.interface, msg3.member,
+                         watcher._decode_body(msg3))
+    tr = c.transport_for("14:F6:D8:33:D4:42")
+    check("缓存记下 transport 状态", tr.get("state") == "active", str(tr))
+    check("缓存记下编码器 ID", tr.get("codec") == 0, str(tr))
+
+    # ---- 6. 断开信号 ----
+    raw4 = FB.device_disconnected_signal("/org/bluez/hci0/dev_14_F6_D8_33_D4_42")
+    msg4 = parse(raw4)
+    btcache.route_signal(c, msg4.path, msg4.interface, msg4.member,
+                         watcher._decode_body(msg4))
+    check("断开后缓存清空连接", c.connected_macs() == [], str(c.connected_macs()))
+
+    # ---- 7. InterfacesRemoved ----
+    raw5 = FB.interfaces_removed_signal("/org/bluez/hci0/dev_14_F6_D8_33_D4_42")
+    msg5 = parse(raw5)
+    check("移除信号 member",
+          msg5.member == "InterfacesRemoved", msg5.member)
+    check("移除信号被路由",
+          btcache.route_signal(c, msg5.path, msg5.interface, msg5.member,
+                               watcher._decode_body(msg5)) is True, "")
+
+    # ---- 8. METHOD_RETURN 的 reply_serial 必须正确（对齐回归）----
+    raw6 = FB.build_method_return(1001, 42, "s",
+                                  FB._write_string(b"", ":1.5"))
+    msg6 = parse(raw6)
+    check("METHOD_RETURN 类型", msg6.type == 2, str(msg6.type))
+    check("reply_serial 正确（对齐回归）", msg6.reply_serial == 42,
+          str(msg6.reply_serial))
+    check("回复签名正确", msg6.signature == "s", msg6.signature)
+
+
 def main():
     for fn in (test_dbus_writer_alignment,
                test_dbus_signature_and_string_roundtrip,
@@ -658,7 +763,8 @@ def main():
                test_dimmer_prefers_gamescope,
                test_dimmer_falls_back_when_gamescope_missing,
                test_dimmer_restore_is_safe_when_not_dimmed,
-               test_bluez_signal_cache):
+               test_bluez_signal_cache,
+               test_signal_wire_format_end_to_end):
         try:
             fn()
         except Exception as e:  # noqa: BLE001
