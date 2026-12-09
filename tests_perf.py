@@ -1385,6 +1385,102 @@ def test_act_refreshes_after_success():
     check("静音滑杆有 400ms 防抖", "400" in sp, "")
 
 
+def test_no_dangling_self_attributes():
+    """v3.9.0：拆分后不能留下悬空的 `self.*` 引用。
+
+    ## 为什么需要这个
+
+    把 48 个 RPC 搬到 mixin 之后，最容易犯的错是：某个方法从 `main.py`
+    搬走了，但它引用的实例属性只在原来那个文件的 `__init__` 里赋值，
+    或者某个属性名在搬运时打错了字。
+
+    这类错误在静态检查里**看不出来**（语法完全合法），
+    在单测里也看不出来（如果那个分支没被覆盖到），
+    只会在真机调用那个 RPC 时抛 `AttributeError`。
+
+    ## 判断方法
+
+    收集所有 `self.X` 的**读取**，逐个核对它是否有：
+      1. 类级声明（`x = None`）
+      2. 任意位置的 `self.x = ...` 赋值
+      3. 同名方法（`self.x(...)` 是方法调用，不是属性）
+
+    三者都不满足就是悬空引用。
+    """
+    import ast as _ast
+    import io as _io
+
+    MIX = {"RpcAdapterMixin", "RpcDeviceMixin", "RpcAudioMixin",
+           "RpcPowerMixin", "RpcDiagMixin"}
+
+    def classes(tree, names):
+        return [c for c in tree.body
+                if isinstance(c, _ast.ClassDef) and c.name in names]
+
+    main_tree = _ast.parse(_io.open("main.py", encoding="utf-8").read())
+    mix_tree = _ast.parse(_io.open("rpc_mixins.py", encoding="utf-8").read())
+    pairs = ((main_tree, {"Plugin"}), (mix_tree, MIX))
+
+    # 1. 方法名
+    methods = set()
+    for tree, names in pairs:
+        for c in classes(tree, names):
+            for n in c.body:
+                if isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                    methods.add(n.name)
+
+    # 2. 类级声明
+    declared = set()
+    for c in classes(main_tree, {"Plugin"}):
+        for n in c.body:
+            if isinstance(n, _ast.Assign):
+                for t in n.targets:
+                    if isinstance(t, _ast.Name):
+                        declared.add(t.id)
+
+    # 3. self.x = ... 赋值
+    assigned = set()
+    for tree, names in pairs:
+        for c in classes(tree, names):
+            for n in _ast.walk(c):
+                targets = []
+                if isinstance(n, _ast.Assign):
+                    targets = n.targets
+                elif isinstance(n, _ast.AnnAssign):
+                    targets = [n.target]
+                for t in targets:
+                    if (isinstance(t, _ast.Attribute)
+                            and isinstance(t.value, _ast.Name)
+                            and t.value.id == "self"):
+                        assigned.add(t.attr)
+
+    known = declared | assigned | methods
+
+    # 4. 读取
+    reads = set()
+    for tree, names in pairs:
+        for c in classes(tree, names):
+            for n in _ast.walk(c):
+                if (isinstance(n, _ast.Attribute)
+                        and isinstance(n.value, _ast.Name)
+                        and n.value.id == "self"):
+                    reads.add(n.attr)
+
+    dangling = sorted(reads - known)
+    check("没有悬空的 self.* 引用", not dangling,
+          "悬空: %s" % dangling)
+
+    # 5. 反向检查：声明了但从未读取的（可能是搬运后的死代码）
+    #    ⚠️ 只报告不失败 —— 有些属性是「写后由外部读」的（如 settings_path）
+    unused = sorted(declared - reads)
+    if unused:
+        print("    （提示：声明但未读取的属性：%s）" % ", ".join(unused))
+
+    # 6. 关键属性必须在 Plugin 上有声明（不能只靠赋值）
+    for attr in ("signal_cache", "signal_watcher", "settings", "bz", "wp", "dim"):
+        check("Plugin 声明了 %s" % attr, attr in declared, "")
+
+
 def main():
     if not install_decky_stub():
         print("缺少 _decky_stub.py，无法导入 main")
@@ -1409,7 +1505,8 @@ def main():
                test_inhibit_released_when_idle,
                test_hero_card_visual,
                test_rpc_split_no_loss,
-               test_act_refreshes_after_success):
+               test_act_refreshes_after_success,
+               test_no_dangling_self_attributes):
         fn()
     print()
     if FAILED:
