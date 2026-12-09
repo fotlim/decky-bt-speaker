@@ -52,6 +52,14 @@ SYSTEM_BUS_PATHS = (
 )
 
 
+class _ReadTimeout(Exception):
+    """读超时（不是故障）。
+
+    单独一个异常类型是为了让 `_run()` 能区分「安静」和「坏了」：
+    超时要立刻重连，故障才指数退避。
+    """
+
+
 def system_bus_path():
     """找系统总线 socket 路径；找不到返回空串。"""
     for p in SYSTEM_BUS_PATHS:
@@ -65,6 +73,16 @@ def system_bus_path():
 
 class SignalWatcher:
     """订阅 BlueZ 信号，持续写入 StateCache。"""
+
+    # 读超时（秒）。超时后**断开重连**而不是继续读 ——
+    # 原因见 `_read_one()` 的说明：超时可能发生在读到一半，
+    # 继续读会让消息流永久错位。
+    #
+    # 为什么是 30 秒而不是 1 秒：每次超时都要重连一次（重连要重新
+    # AUTH + Hello + AddMatch，约 10ms）。1 秒一次在安静时太浪费，
+    # 30 秒一次可以接受；而真机上 BlueZ 的信号通常不会 30 秒都没有
+    # （哪怕没有设备变化，RSSI 也会定期更新）。
+    READ_TIMEOUT = 30.0
 
     def __init__(self, cache, log=None):
         self._cache = cache
@@ -119,15 +137,40 @@ class SignalWatcher:
 
     # -- 线程主体 -------------------------------------------------------
     def _run(self, bus_path):
+        """订阅主循环：连接 → 读信号 → 断开 → 重连。
+
+        ⚠️ 超时和真故障必须区别对待：
+
+        - **读超时**（30 秒没信号）是**正常情况**，重连后立刻恢复，
+          不增长退避。否则「安静 30 秒 → 退避 30 秒」会让实际重连间隔
+          变成 60 秒，信号延迟翻倍。
+        - **真故障**（总线不可用、权限不足、协议错误）才指数退避，
+          避免在明显坏掉的情况下疯狂重连刷日志。
+        """
         backoff = 1.0
         while not self._stop.is_set():
+            timed_out = False
             try:
                 self._connect_and_listen(bus_path)
                 backoff = 1.0
+            except _ReadTimeout as e:
+                # 正常情况：连接是好的，只是暂时没有信号。
+                # 立刻重连，不增长退避、不刷日志。
+                timed_out = True
+                self._last_error = ""
+                self._log("No BlueZ signal for %.0fs; reconnecting" % self.READ_TIMEOUT)
+                del e
             except Exception as e:  # noqa: BLE001
                 self._last_error = "%s: %s" % (type(e).__name__, e)
                 self._log("BlueZ signal subscription dropped: %s" % self._last_error)
                 self._matched = False
+
+            if timed_out:
+                # 短暂停顿（100ms）避免极端情况下空转，然后立刻重连
+                if self._stop.wait(0.1):
+                    break
+                continue
+
             # 断线后按指数退避重连，最多 30 秒一次
             if self._stop.wait(backoff):
                 break
@@ -151,10 +194,9 @@ class SignalWatcher:
                       % len(btcache.match_rules()))
 
             while not self._stop.is_set():
+                # 读超时会抛异常 → 外层 `_run` 捕获并重连。
+                # 这是**故意的**：见 `_read_one()` 里关于消息流错位的说明。
                 msg = self._read_one(conn)
-                if msg is None:
-                    # 超时：继续等（不退出循环）
-                    continue
                 self._dispatch(msg)
         finally:
             try:
@@ -164,18 +206,48 @@ class SignalWatcher:
             self._conn = None
 
     def _read_one(self, conn):
-        """读一条消息。超时返回 None（用 socket 超时实现，不忙等）。"""
+        """读一条消息。
+
+        ⚠️⚠️ v3.9.0：超时**不能**简单地「返回 None 继续循环」
+        -------------------------------------------------------
+        最初写的是：socket 设 1 秒超时，超时返回 None，循环继续。
+        看起来优雅（不忙等、每秒检查 stop），但有个致命问题：
+
+        `dbusmini._read_message` 内部是**多次 `recv` 拼一条消息**的
+        （先读 16 字节定长头，再读头字段数组，再读 body）。如果 socket
+        超时发生在**读到一半** —— 比如读到 8 字节头就超时 —— 那么
+        `_read_message` 抛出异常，而这 8 字节已经从 socket 里消费掉了。
+
+        下次再调 `_read_message` 会**从头开始读 16 字节**，但它现在拿到
+        的是原来那条消息的**后半截**。整个消息流从此永久错位：
+        之后每一条消息的解析都是垃圾。
+
+        这种错位不会报错（字节总是能凑出「一条消息」），只会让缓存
+        填进乱值 —— 表现为「设备状态乱跳」或「信号完全没反应」，
+        而且**重启插件才能恢复**。
+
+        ## 正确做法
+
+        超时后**主动断开重连**。因为无法知道「读到哪里了」，
+        唯一安全的恢复点是一条新连接。代价是每秒无信号时重连一次 ——
+        所以超时设成 30 秒（而不是 1 秒），把重连频率压到可接受。
+
+        更好的方案是用带缓冲的读取器（把已读字节存起来），但那要改
+        `dbusmini` 的内部结构。当前选择是「简单且安全」：
+        重连比错位好得多。
+        """
         try:
-            conn._sock.settimeout(1.0)
+            conn._sock.settimeout(self.READ_TIMEOUT)
         except Exception:  # noqa: BLE001
             pass
         try:
             return dbusmini._read_message(conn._sock)
         except Exception as e:  # noqa: BLE001
-            name = type(e).__name__
-            # socket 超时是正常情况（没有信号时每秒醒一次检查 stop）
-            if "timeout" in name.lower() or "Timeout" in str(e):
-                return None
+            name = type(e).__name__.lower()
+            text = str(e).lower()
+            if "timeout" in name or "timed out" in text:
+                # 转成我们自己的类型，让 _run() 知道「这不是故障」
+                raise _ReadTimeout(str(e))
             raise
 
     def _dispatch(self, msg):

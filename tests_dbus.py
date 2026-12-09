@@ -742,6 +742,78 @@ def test_signal_wire_format_end_to_end():
     check("回复签名正确", msg6.signature == "s", msg6.signature)
 
 
+def test_signal_watcher_does_not_desync():
+    """v3.9.0：信号订阅器**不能因为读超时让消息流错位**。
+
+    ## 这个 bug 有多严重
+
+    最初写的是：socket 设 1 秒超时，超时返回 None，循环继续。
+    看起来优雅（不忙等、每秒检查 stop），但有个致命问题：
+
+    `dbusmini._read_message` 内部是**多次 recv 拼一条消息**的
+    （先读 16 字节定长头，再读头字段数组，再读 body）。如果 socket
+    超时发生在**读到一半** —— 比如读到 8 字节头就超时 —— 那么
+    `_read_message` 抛出异常，而这 8 字节已经从 socket 里消费掉了。
+
+    下次再调 `_read_message` 会从头读 16 字节，但它现在拿到的是原来
+    那条消息的**后半截**。整个消息流从此永久错位：之后每一条消息的
+    解析都是垃圾。
+
+    **这种错位不会报错**（字节总能凑出「一条消息」），只会让缓存填进
+    乱值 —— 表现为「设备状态乱跳」或「信号完全没反应」，
+    而且**重启插件才能恢复**。
+
+    ## 正确做法
+
+    超时后**主动断开重连**（无法知道读到哪里了，新连接是唯一安全起点）。
+
+    ## 第二个相关问题：退避策略
+
+    超时是**正常情况**（安静时没信号），不该指数退避。否则
+    「安静 30 秒 → 退避 30 秒」会让实际重连间隔变成 60 秒，信号延迟翻倍。
+    真故障才退避。
+    """
+    import io as _io
+
+    s = _io.open("btsignal.py", encoding="utf-8").read()
+
+    # 1. 必须有独立的超时异常类型（用于区分「安静」和「坏了」）
+    check("定义了 _ReadTimeout", "class _ReadTimeout" in s, "")
+    check("_read_one 抛 _ReadTimeout 而不是返回 None",
+          "raise _ReadTimeout" in s, "")
+
+    # 2. 不能有「超时返回 None 继续循环」的旧写法
+    check("_read_one 不再返回 None 表示超时",
+          "return None" not in s.split("def _read_one")[1].split("def ")[0], "")
+
+    # 3. 超时后必须重连（不能 continue 继续读同一条连接）
+    i = s.find("def _connect_and_listen")
+    body = s[i:i + 2200] if i > 0 else ""
+    check("读信号时不再 `if msg is None: continue`",
+          "if msg is None" not in body, "")
+
+    # 4. 超时走「立刻重连」，故障走「指数退避」
+    check("超时有单独的 except 分支", "except _ReadTimeout" in s, "")
+    check("超时后不增长退避", "timed_out = True" in s, "")
+    check("故障仍指数退避", "backoff = min(30.0, backoff * 2)" in s, "")
+
+    # 5. 超时时长要够长（太短会频繁重连）
+    import re as _re
+    m = _re.search(r"READ_TIMEOUT\s*=\s*([\d.]+)", s)
+    check("READ_TIMEOUT 有值", m is not None, "")
+    if m:
+        v = float(m.group(1))
+        check("超时 >= 10 秒（避免频繁重连）", v >= 10, "%s" % v)
+        check("超时 <= 120 秒（避免信号延迟过大）", v <= 120, "%s" % v)
+
+    # 6. 降级：没有依赖时 start() 返回 False 而不是抛异常
+    import btsignal
+    w = btsignal.SignalWatcher(None)
+    check("无 cache 时 start 返回 False", w.start() is False, "")
+    check("status 可读", isinstance(w.status(), dict), "")
+    w.stop()
+
+
 def main():
     for fn in (test_dbus_writer_alignment,
                test_dbus_signature_and_string_roundtrip,
@@ -764,7 +836,8 @@ def main():
                test_dimmer_falls_back_when_gamescope_missing,
                test_dimmer_restore_is_safe_when_not_dimmed,
                test_bluez_signal_cache,
-               test_signal_wire_format_end_to_end):
+               test_signal_wire_format_end_to_end,
+               test_signal_watcher_does_not_desync):
         try:
             fn()
         except Exception as e:  # noqa: BLE001
