@@ -33,6 +33,19 @@ from btutil import normalize_mac
 class DimSession:
     """息屏会话：持有背光、抑制锁、兜底定时器与链路看护。"""
 
+    # 息屏期间**无音频流**超过这么多秒，就提前释放抑制锁（v3.9.0）。
+    #
+    # 为什么是 90 秒：
+    #   - 太短（如 30 秒）会在「暂停一下」时误放锁，系统可能立刻休眠，
+    #     用户回来点播放时发现设备已经睡了
+    #   - 太长（如 5 分钟）就和 `screen.IDLE_RESTORE_SECONDS` 重合了 ——
+    #     那个值会直接恢复屏幕，提前放锁就失去意义
+    #   - 90 秒足够覆盖「切歌、回消息、找下一首」这类短暂停顿
+    #
+    # ⚠️ 放锁**不亮屏**：用户可能只是暂停，屏幕应该保持关着。
+    #    放锁只是不再阻止系统按 SteamOS 自己的策略休眠。
+    INHIBIT_IDLE_RELEASE = 90.0
+
     def __init__(self, dimmer, inhibitor, bz, settings, log=None,
                  screen_mod=None, inhibit_mod=None, a2dp_mod=None):
         """
@@ -214,6 +227,7 @@ class DimSession:
         async def _guard():
             wanted = await self._snapshot_connected()
             tick = 0
+            inhibit_released = False
             try:
                 while self._dimmer is not None and self._dimmer.dimmed:
                     await asyncio.sleep(5)
@@ -227,7 +241,48 @@ class DimSession:
                     if note is not None:
                         note(playing)
 
-                    # 2. 超时兜底：没有音频太久，或到达绝对上限
+                    # 2. 无音频流时**提前释放抑制锁**（v3.9.0）
+                    #
+                    # 为什么要单独做这一步：
+                    # --------------------
+                    # `timed_out()` 会在无音频 5 分钟后**恢复屏幕**（调 exit），
+                    # 那当然也会放锁。但在这 5 分钟里，抑制锁一直持有着，
+                    # 系统无法休眠 —— 而用户很可能已经放下手机走开了。
+                    #
+                    # 更糟的情况：用户息屏当音箱，手机停止推流后**忘了关**，
+                    # 插件会一直保持「不休眠」。Deck 装包里、电池慢慢耗光。
+                    #
+                    # 所以：**无流满 90 秒就放锁**（但不亮屏 —— 用户可能只是
+                    # 暂停了一下，屏幕还应该保持关着）。放锁后系统可以按
+                    # SteamOS 自己的策略休眠，我们不再挡路。
+                    #
+                    # 一旦有音频恢复，重新拿锁（下一轮会走 else 分支）。
+                    if not inhibit_released and not playing:
+                        idle = 0.0
+                        if hasattr(self._dimmer, "idle_elapsed"):
+                            idle = self._dimmer.idle_elapsed()
+                        if idle >= self.INHIBIT_IDLE_RELEASE:
+                            if self._inhibitor is not None and self._inhibitor.alive():
+                                self._log(
+                                    "No audio for %.0fs while the screen is off; "
+                                    "releasing the sleep inhibitor so the device can sleep"
+                                    % idle)
+                                try:
+                                    await self._inhibitor.release("no audio while dimmed")
+                                except Exception as e:  # noqa: BLE001
+                                    self._log("Failed to release the inhibitor early: %s" % e)
+                                inhibit_released = True
+                    elif inhibit_released and playing:
+                        # 音频回来了：重新拿锁，否则系统会在放歌时休眠
+                        if self._inhibitor is not None and not self._inhibitor.alive():
+                            self._log("Audio resumed while dimmed; re-acquiring the sleep inhibitor")
+                            try:
+                                await self._inhibitor.hold()
+                            except Exception as e:  # noqa: BLE001
+                                self._log("Failed to re-acquire the inhibitor: %s" % e)
+                            inhibit_released = False
+
+                    # 3. 超时兜底：没有音频太久，或到达绝对上限
                     if self._dimmer.timed_out():
                         reason = self._dimmer.timeout_reason()
                         self._log("Screen-off ended (%s); restoring automatically"
@@ -235,7 +290,7 @@ class DimSession:
                         await self.exit("safety net: %s" % (reason or "timeout"))
                         break
 
-                    # 3. 链路看护：每 15 秒（3 个 tick）查一次，
+                    # 4. 链路看护：每 15 秒（3 个 tick）查一次，
                     #    比每 5 秒都查省得多（每次要 fork bluetoothctl）
                     if wanted and tick % 3 == 0:
                         await self._keep_link_alive(wanted)

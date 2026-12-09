@@ -1150,6 +1150,68 @@ def test_golden_fixtures():
           t2 and t2["duration_ms"] == 213000, str(t2 and t2.get("duration_ms")))
 
 
+
+def test_inhibit_released_when_idle():
+    """v3.9.0：息屏期间无音频流要提前释放休眠抑制锁。
+
+    ## 为什么需要
+
+    用户息屏当音箱，手机停止推流后**忘了关** —— 插件会一直持有
+    `ScreenSaver.Inhibit` 锁，系统无法休眠。Deck 装包里、电池慢慢耗光。
+
+    `screen.IDLE_RESTORE_SECONDS`（5 分钟）之后会恢复屏幕，那当然也放锁。
+    但在这 5 分钟里锁一直持有着，而用户很可能已经走开了。
+
+    所以加一条：**无流满 90 秒就放锁，但不亮屏** ——
+    用户可能只是暂停了一下，屏幕还应该保持关着；放锁只是不再阻止
+    系统按 SteamOS 自己的策略休眠。
+
+    ## 测试锁住什么
+
+    1. 常量存在且值合理（不能太短导致误放锁，不能太长和恢复超时重合）
+    2. 放锁**不调用** `exit()`（否则会亮屏）
+    3. 音频恢复时要**重新拿锁**（否则放歌时系统会休眠）
+    """
+    import io as _io
+
+    src = _io.open("dimsession.py", encoding="utf-8").read()
+
+    # 1. 常量存在
+    check("定义了 INHIBIT_IDLE_RELEASE", "INHIBIT_IDLE_RELEASE" in src, "")
+
+    # 2. 值在合理区间：> 30 秒（避免误放），< 300 秒（否则和恢复超时重合）
+    import re as _re
+    m = _re.search(r"INHIBIT_IDLE_RELEASE\s*=\s*([\d.]+)", src)
+    check("INHIBIT_IDLE_RELEASE 有具体值", m is not None, "")
+    if m:
+        val = float(m.group(1))
+        check("放锁阈值 > 30 秒（避免暂停时误放）", val > 30, "%s" % val)
+        check("放锁阈值 < 300 秒（不与恢复超时重合）", val < 300, "%s" % val)
+
+    # 3. 放锁逻辑要完整
+    #
+    #    ⚠️ 注意：`INHIBIT_IDLE_RELEASE` 在文件里出现两次 ——
+    #    一次是类常量定义，一次是 guard 循环里的使用。直接 `find()`
+    #    会命中定义处，往后 1400 字符只是注释，抓不到代码。
+    #    所以按**特征代码**定位，而不是按常量名定位。
+    check("无流时调用了 release", "release(\"no audio while dimmed\")" in src, "")
+    check("音频恢复时重新 hold", "re-acquiring the sleep inhibitor" in src, "")
+
+    # 4. 放锁/拿锁都要先看 alive()，避免重复操作
+    check("放锁前检查 alive()",
+          'if self._inhibitor is not None and self._inhibitor.alive():' in src, "")
+    check("重新拿锁前检查 not alive()",
+          'if self._inhibitor is not None and not self._inhibitor.alive():' in src, "")
+
+    # 5. 放锁那段代码里**不能**出现 exit（否则会亮屏）
+    i_rel = src.find('release("no audio while dimmed")')
+    if i_rel > 0:
+        seg = src[max(0, i_rel - 500):i_rel + 300]
+        check("放锁时不亮屏（不调 exit）", "await self.exit" not in seg, "")
+    else:
+        check("放锁时不亮屏（不调 exit）", False, "找不到放锁代码")
+
+
 def main():
     if not install_decky_stub():
         print("缺少 _decky_stub.py，无法导入 main")
@@ -1170,7 +1232,8 @@ def main():
                test_bluez_errors_are_translated,
                test_track_info_and_duration_are_separate_conditions,
                test_one_click_fix_and_focus_style,
-               test_golden_fixtures):
+               test_golden_fixtures,
+               test_inhibit_released_when_idle):
         fn()
     print()
     if FAILED:
