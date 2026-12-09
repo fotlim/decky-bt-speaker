@@ -1022,6 +1022,10 @@ pw-dump | grep -oE "bluez_input\.[0-9A-F_]+"
 
 ## 12. v3.9.0 待真机验证清单
 
+> 📋 **完整操作手册见 [`VERIFY_390.md`](VERIFY_390.md)** ——
+> 那里每一步都给了具体命令和预期输出，本节只是速查表。
+
+
 以下改动已通过八套测试（含 121 项 D-Bus 检查），但**未经真机验证**。
 Deck 上线后按此清单逐项确认：
 
@@ -1050,9 +1054,27 @@ Deck 上线后按此清单逐项确认：
 ### 回滚方案
 
 若信号订阅出问题（如 CPU 反而更高、连接状态不同步）：
-把 `main.py` 里 `_main()` 中 `btsignal.SignalWatcher` 那段的
-`started = self.signal_watcher.start()` 改成 `started = False`，
-即退回纯轮询。其余功能不受影响。
+
+**首选：关掉设置开关**（v3.9.0 新增，不用改代码）
+
+```bash
+SET=/home/deck/homebrew/data/decky-bt-speaker/settings.json
+sudo python3 -c "
+import json
+d = json.load(open('$SET')); d['signal_subscribe'] = False
+json.dump(d, open('$SET','w'), indent=2, ensure_ascii=False)"
+sudo systemctl restart plugin_loader
+```
+
+⚠️ **不要用 `echo >>` 追加** —— settings.json 是一个完整的 JSON 对象，
+追加会变成 `{...}{...}`，`json.load` 失败 → 所有设置退回默认值
+（等于开关没生效，还可能丢掉用户的其他设置）。
+
+关掉后 `signal_cache` 为 `None`，各读取路径走 CLI，
+功能完全正常，只是开销回到 v3.8.8 水平。
+
+**兜底：改代码** —— 把 `_main()` 里 `started = self.signal_watcher.start()`
+改成 `started = False`。
 
 ---
 
