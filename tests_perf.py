@@ -1591,6 +1591,134 @@ def test_mixins_have_all_module_globals():
           "_RPCBASE_IMPORT_ERR = None" in main_src, "")
 
 
+def test_golden_transport_fixtures():
+    """v3.9.0：用真机 `busctl` 输出锁住 `MediaTransport1` 的解析。
+
+    ## 为什么需要这一套
+
+    `fixtures/` 里原来只有 `wpctl` / `busctl tree` / `pactl` 的样本，
+    **没有 `MediaTransport1` 的属性输出** —— 而那正是本版核心修复
+    （`status.codec` 为空）的数据来源。
+
+    没有这个夹具，`transport.py` 的解析只能靠我手写的假数据验证。
+    而这个项目的历史反复证明：**手写的假数据比真机简单，会掩盖格式差异**。
+    比如：
+      - `busctl get-property` 输出是 `y 0` 而不是 `0`
+      - 字符串带引号：`s "active"` 而不是 `active`
+      - 音量是 `q 64`（uint16），不是 `u`
+
+    这些细节如果靠猜，解析器在真机上就会拿到空值 ——
+    而这正是 `status.codec` 一直为空的同类问题。
+
+    ## 夹具的构成
+
+    三个文件，每个只装一条 `busctl get-property` 的**原样输出**：
+
+    | 文件 | 属性 | 内容 |
+    |---|---|---|
+    | `busctl-transport-codec-sbc.txt` | `Codec` | `y 0` |
+    | `busctl-transport-state-active.txt` | `State` | `s "active"` |
+    | `busctl-transport-volume-64.txt` | `Volume` | `q 64` |
+
+    ⚠️ 文件缺失时**报错而不是跳过** —— 跳过等于静默失去保护。
+    """
+    import io as _io
+    import os as _os
+    import sys
+    sys.path.insert(0, ".")
+    import transport
+
+    def read(name):
+        p = _os.path.join("fixtures", name)
+        if not _os.path.exists(p):
+            raise AssertionError(
+                "夹具缺失：%s —— 不能用跳过掩盖（见 fixtures/README.md）" % p)
+        # 夹具里有 `#` 开头的说明行（标明是哪条命令的输出），
+        # 解析前要剥掉 —— 但**不能改内容**，那是真机原样。
+        lines = [ln for ln in _io.open(p, encoding="utf-8").read().splitlines()
+                 if not ln.strip().startswith("#")]
+        return "\n".join(lines).strip()
+
+    # ---- 1. Codec：`y 0` 必须解出 SBC ----
+    codec_text = read("busctl-transport-codec-sbc.txt")
+    check("真机 Codec 输出是 `y 0`", codec_text == "y 0", repr(codec_text))
+    sig, raw = transport.parse_props(codec_text)
+    check("Codec 签名是 y", sig == "y", sig)
+    check("Codec 原始值是 0", raw == "0", raw)
+    cid = transport.parse_int(codec_text)
+    check("parse_int 解出 0", cid == 0, str(cid))
+    check("codec_name(0) 是 SBC", transport.codec_name(0) == "SBC",
+          transport.codec_name(0))
+
+    # ---- 2. State：`s "active"` 的引号必须剥掉 ----
+    state_text = read("busctl-transport-state-active.txt")
+    check("真机 State 输出带引号", state_text == 's "active"', repr(state_text))
+    ssig, sraw = transport.parse_props(state_text)
+    check("State 签名是 s", ssig == "s", ssig)
+    check("State 值剥掉了引号", sraw == "active", repr(sraw))
+
+    # ---- 3. Volume：`q 64`（uint16，不是 u）----
+    vol_text = read("busctl-transport-volume-64.txt")
+    check("真机 Volume 输出是 `q 64`", vol_text == "q 64", repr(vol_text))
+    vsig, vraw = transport.parse_props(vol_text)
+    check("Volume 签名是 q（uint16）", vsig == "q", vsig)
+    vol = transport.parse_int(vol_text)
+    check("Volume 解出 64", vol == 64, str(vol))
+
+    # ---- 4. 三个真实值组合成完整状态 ----
+    info = transport.summarize(codec_id=cid, state=sraw, volume=vol)
+    check("真机组合：编码器是 SBC", info["codec"] == "SBC", str(info))
+    check("真机组合：状态是 active", info["state"] == "active", str(info))
+    check("真机组合：active 为真", info["active"] is True, str(info))
+    check("真机组合：音量 64/127 -> 50%",
+          info["volume_pct"] == 50, str(info))
+
+    # ---- 5. 这是 status.codec 为空的修复验证 ----
+    #
+    # 原来读 pactl 的 Active Profile，拿到 "audio-gateway" ——
+    # 名字里既没有 a2dp-sink 也没有编码器名，summarize_profile 认不出，返回 ""。
+    #
+    # 现在读 MediaTransport1.Codec，直接拿到 AVDTP 协商结果。
+    cards = _io.open(_os.path.join("fixtures", "pactl-cards-audio-gateway.txt"),
+                     encoding="utf-8").read()
+
+    # ⚠️⚠️ 这里有个我第一版搞错的事实，值得记下来。
+    #
+    # 我最初断言「pactl 输出不含编码器信息」—— **错的**。
+    # 真机 `pactl list cards` 里确实有：
+    #
+    #     api.bluez5.codec = "sbc"
+    #
+    # 但 `status.codec` 仍然是空的。所以根因**不是**「数据不存在」，
+    # 而是「读错了地方」：
+    #
+    #   `focus.get_active_profile()` 只解析 `Active Profile:` 那一行，
+    #   拿到 `audio-gateway` —— 一个笼统的名字，既没有方向也没有编码器。
+    #   而 `api.bluez5.codec` 属性就在同一个输出里，只是没人去读。
+    #
+    # 这个区别很重要：如果根因是「数据不存在」，那换 MediaTransport1
+    # 也是唯一出路；但如果是「读错了地方」，理论上改 pactl 解析也行。
+    # 选 MediaTransport1 的理由是它**直接暴露 AVDTP 协商结果**，
+    # 比解析 PipeWire 的属性更权威、更少依赖。
+    check("真机 pactl 里其实有 api.bluez5.codec（数据存在）",
+          'api.bluez5.codec = "sbc"' in cards, "")
+    check("但 Active Profile 是笼统的 audio-gateway（读错了地方）",
+          "Active Profile: audio-gateway" in cards, "")
+    check("audio-gateway 这个名字里没有编码器信息",
+          "sbc" not in "audio-gateway" and "a2dp-sink" not in "audio-gateway", "")
+    check("修复：MediaTransport1 直接给出编码器名",
+          info["codec"] == "SBC" and info["codec"] != "", "")
+
+    # ---- 6. 边界：真实输出的空行/异常不能崩 ----
+    for bad in ("", "\n", "garbage", "y", "y abc"):
+        try:
+            transport.parse_props(bad)
+            ok = True
+        except Exception:  # noqa: BLE001
+            ok = False
+        check("parse_props 不崩：%r" % bad, ok, "")
+
+
 def main():
     if not install_decky_stub():
         print("缺少 _decky_stub.py，无法导入 main")
@@ -1612,6 +1740,7 @@ def main():
                test_track_info_and_duration_are_separate_conditions,
                test_one_click_fix_and_focus_style,
                test_golden_fixtures,
+               test_golden_transport_fixtures,
                test_inhibit_released_when_idle,
                test_hero_card_visual,
                test_rpc_split_no_loss,

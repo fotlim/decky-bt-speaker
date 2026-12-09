@@ -1,0 +1,3 @@
+# busctl get-property org.bluez /org/bluez/hci0/dev_14_F6_D8_33_D4_42/fd0 org.bluez.MediaTransport1 Codec
+# 真机输出（SteamOS 3.9.5，手机推 SBC）
+y 0

@@ -53,3 +53,30 @@ busctl --system get-property org.bluez "$P" org.bluez.MediaPlayer1 Track \
    写不出「没有它，哪个 bug 会重现」就不要加。
 3. **SteamOS 大版本升级后要重抓**，因为格式可能变（这正是 v3.8.2 的教训）。
 4. 测试里读文件失败时应当**报错而不是跳过** —— 跳过等于静默失去保护。
+
+## v3.9.0 新增：MediaTransport1 属性
+
+| 文件 | 命令 | 内容 |
+|---|---|---|
+| `busctl-transport-codec-sbc.txt` | `busctl get-property ... MediaTransport1 Codec` | `y 0` |
+| `busctl-transport-state-active.txt` | `busctl get-property ... MediaTransport1 State` | `s "active"` |
+| `busctl-transport-volume-64.txt` | `busctl get-property ... MediaTransport1 Volume` | `q 64` |
+
+**为什么需要这三个**：`transport.py` 是本版核心修复（`status.codec`
+为空）的数据来源，但原来只用手写假数据验证过。
+
+这些夹具锁住三个容易猜错的格式细节：
+
+| 细节 | 猜错会怎样 |
+|---|---|
+| 输出是 `y 0` 而不是 `0` | `int("y 0")` 抛异常 → codec 空 |
+| 字符串带引号 `s "active"` | 不剥引号 → `state == '"active"'` 判等失败 |
+| 音量是 `q`（uint16）不是 `u` | 按 u 解析偏移错位 |
+
+**顺带修正了一个认知错误**：`pactl-cards-audio-gateway.txt` 里其实
+**有** `api.bluez5.codec = "sbc"` —— 编码器信息一直在，只是
+`get_active_profile()` 只读了 `Active Profile:` 那一行。详见
+`WORKING.md` 坑 27。
+
+> 夹具文件里允许有 `#` 开头的说明行（标明是哪条命令的输出），
+> 测试解析前会剥掉。**但数据本身必须是真机原样，不能修饰。**

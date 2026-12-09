@@ -858,6 +858,39 @@ check("静音守卫不在可发现分支内部", "continue" not in src)
 **一个测试如果被自己的文档绊倒，比没有测试更糟** ——
 它会让人花时间去排查一个不存在的问题。
 
+#### 坑 27：`status.codec` 为空的根因不是「数据不存在」，而是「读错了地方」
+
+我原来的理解是：`pactl list cards` 里拿不到编码器信息，所以
+`status.codec` 是空的。
+
+**补 fixture 时发现这是错的。** 真机 `pactl list cards` 输出里有：
+
+    Properties:
+        api.bluez5.address = "14:F6:D8:33:D4:42"
+        api.bluez5.codec = "sbc"          ← 编码器信息就在这里
+        api.bluez5.profile = "audio-gateway"
+    Active Profile: audio-gateway          ← 但代码只读了这一行
+
+所以真实根因是：**`focus.get_active_profile()` 只解析
+`Active Profile:` 那一行**，拿到 `audio-gateway` —— 一个笼统的名字，
+既没有方向也没有编码器。而 `api.bluez5.codec` 就在同一个输出里，
+只是没人去读。
+
+**这个区别为什么重要**
+
+| 根因 | 含义 | 可选方案 |
+|---|---|---|
+| 数据不存在 | 只能换数据源 | 必须用 MediaTransport1 |
+| **读错了地方** | 数据一直在，解析器没用上 | 改 pactl 解析**也行** |
+
+两种都通向「用 MediaTransport1」，但理由不同：选它的理由是它
+**直接暴露 AVDTP 协商结果**，比解析 PipeWire 的属性更权威、
+更少依赖（不依赖 PipeWire 怎么给 profile 起名）。
+
+> **教训**：说「拿不到 X」之前，先确认 X 是不是就在你已经读到的
+> 那段输出里，只是你没看那个字段。
+> 这个项目在 v3.8.2（`wpctl status` 的 Video 区块）踩过同一个坑。
+
 ## 9. 已知问题
 
 ### 9.1 未修
