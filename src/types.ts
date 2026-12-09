@@ -66,6 +66,16 @@ export interface CodecInfo {
   profile: string;
   codec: string;
   role: string;
+  /** 后端 `transport.summarize()` 填的编码器 ID（0 = SBC） */
+  codec_id?: number;
+  /** transport 状态：idle / pending / active */
+  state?: string;
+  /** `state == "active"`，即音频链路真的在传流 */
+  active?: boolean;
+  /** AVRCP 绝对音量换算成 0-100；拿不到时为 null */
+  volume_pct?: number | null;
+  /** 数据来源：signal（缓存）/ transport（D-Bus）/ pactl（兜底） */
+  source?: string;
 }
 
 export interface FocusInfo {

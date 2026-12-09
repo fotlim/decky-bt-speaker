@@ -132,7 +132,18 @@ export function QamAudio({
       </QamSection>
 
       {/* 当前实际生效的编码器 —— 预设是「期望」，这里才是「现实」，
-          两者可能不一致（对端不支持时协商会降级），所以单独显示。 */}
+          两者可能不一致（对端不支持时协商会降级），所以单独显示。
+
+          v3.9.0 补上三样后端早就算好、但前端一直没显示的东西：
+            - state：idle / pending / active。`active` 是「音频链路真的
+              在传流」的权威判据 —— 比看进度条动不动更早、更准
+            - volume_pct：音源（手机侧）音量。Deck 自己的音量条管不到
+              这个，两边音量是独立的，用户经常以为是插件的问题
+            - source：数据来自信号缓存还是 D-Bus 直读。只在诊断页显示，
+              这里不占空间
+
+          为什么都挤在一行：415px 宽度里，这三样都是「瞄一眼」级别的
+          信息，各占一行会把下面的 EQ 预设挤下去。 */}
       {state.codec?.codec && (
         <div style={{
           fontSize: FONT.caption, color: COLORS.dim,
@@ -141,10 +152,43 @@ export function QamAudio({
           {t("set.codecActive")}:{" "}
           <span style={{ color: COLORS.sub }}>{state.codec.codec}</span>
           {state.codec.profile ? ` · ${state.codec.profile}` : ""}
+          {codecStateLabel(state.codec.state) && (
+            <span style={{ color: state.codec.active ? COLORS.ok : COLORS.dim }}>
+              {" · "}{codecStateLabel(state.codec.state)}
+            </span>
+          )}
+          {typeof state.codec.volume_pct === "number" && (
+            <span>
+              {" · "}{t("codec.volume")}{" "}
+              <span style={{ color: COLORS.sub }}>{state.codec.volume_pct}%</span>
+            </span>
+          )}
         </div>
       )}
     </>
   );
+}
+
+// ---------------------------------------------------------------------------
+// 编码器状态标签
+// ---------------------------------------------------------------------------
+
+/**
+ * 把 transport 的 `state` 翻成人话。
+ *
+ * 为什么要显示这个：`codec` 只说明「协商出了什么编码器」，不说明
+ * 「现在有没有在传流」。对端暂停时编码器还是那个编码器，但
+ * `state` 会从 `active` 掉到 `idle` —— 这两个信息回答的是不同的问题，
+ * 混在一起会让用户以为「编码器显示 SBC，所以应该正在出声」。
+ *
+ * 未知值返回空字符串（不显示），而不是原样吐出来 ——
+ * 上游哪天加了新状态，界面不该冒出一个英文单词。
+ */
+function codecStateLabel(state?: string): string {
+  if (state === "active") return t("codec.stateActive");
+  if (state === "idle") return t("codec.stateIdle");
+  if (state === "pending") return t("codec.statePending");
+  return "";
 }
 
 // ---------------------------------------------------------------------------

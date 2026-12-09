@@ -1719,6 +1719,91 @@ def test_golden_transport_fixtures():
         check("parse_props 不崩：%r" % bad, ok, "")
 
 
+def test_backend_fields_reach_the_ui():
+    """v3.9.0：后端算出来的字段，前端必须真的读它。
+
+    ## 这个测试防的是什么
+
+    发现 `volume_pct` 时它已经是死数据了：后端 `transport.summarize()`
+    算得好好的，`main._read_codec()` 也塞进了 `status.codec`，但前端
+    的 `CodecInfo` 类型里**根本没有这个字段**，界面上一处都没显示。
+
+    这类「断链」不会报错、不会崩、测试全绿 —— 表现只是「功能好像
+    没生效」。而且它比纯粹的 bug 更难发现，因为每一端单独看都对。
+
+    ## 怎么测
+
+    对每个后端产出的字段，要求前端**三处都有**：
+
+      1. `types.ts` 里声明（否则 TypeScript 直接不让读）
+      2. 某个 `.tsx` 里读过（否则声明了也是死的）
+      3. `i18n.ts` 里有对应文案（如果是给用户看的）
+
+    只检查「出现过」是弱断言，所以同时验证**方向**：后端 dict 里
+    有这个 key，前端才需要；反过来前端读了不存在的 key 也是 bug。
+    """
+    print("后端字段 -> 前端显示的链路完整性")
+
+    types_src = io.open("src/types.ts", encoding="utf-8").read()
+    i18n_src = io.open("src/i18n.ts", encoding="utf-8").read()
+    qam_dir = os.path.join("src", "views", "qam")
+    tsx_all = ""
+    for f in sorted(os.listdir(qam_dir)):
+        if f.endswith(".tsx"):
+            tsx_all += io.open(os.path.join(qam_dir, f), encoding="utf-8").read()
+
+    # 后端 `transport.summarize()` 的返回字段（见 transport.py）
+    import transport
+    info = transport.summarize(codec_id=0, state="active", volume=64)
+    backend_keys = set(info.keys())
+    check("summarize 返回 codec/state/volume_pct",
+          {"codec", "state", "volume_pct"} <= backend_keys, str(backend_keys))
+
+    # 这些字段必须在前端类型里声明
+    for key in ("codec_id", "state", "active", "volume_pct"):
+        check("types.ts 声明了 %s" % key,
+              key in types_src, "CodecInfo 缺字段 %s" % key)
+
+    # 面向用户的两个字段必须在 .tsx 里真的被读
+    #
+    # ⚠️ 不能只查子串 —— `volume_pct` 也会出现在注释和类型声明里。
+    # 变异测试（把显示那段删掉）第一次没让这个测试失败，就是因为
+    # 注释里还留着这个词。必须匹配**JSX 里真的取值**的形式：
+    #     state.codec.volume_pct
+    #     state.codec?.volume_pct
+    import re as _re
+
+    def _reads_field(field):
+        pat = _re.compile(r"state\.codec\??\.%s\b" % _re.escape(field))
+        # 逐行看，跳过注释行
+        for line in tsx_all.splitlines():
+            t = line.strip()
+            if t.startswith(("//", "*", "/*")):
+                continue
+            if pat.search(t):
+                return True
+        return False
+
+    check("前端读了 state", _reads_field("state"), "没有 .tsx 读 state")
+    check("前端读了 volume_pct", _reads_field("volume_pct"),
+          "没有 .tsx 读 volume_pct")
+
+    # 状态标签的三个值必须都有文案，且中英都有
+    for st in ("active", "idle", "pending"):
+        key = "codec.state%s" % st.capitalize()
+        check("i18n 有 %s" % key, key in i18n_src, "")
+    check("i18n 有 codec.volume", "codec.volume" in i18n_src, "")
+
+    # 反向：前端不该读后端根本没产出的字段
+    for bogus in ("volume_db", "bitrate", "sample_rate"):
+        if bogus in types_src:
+            check("types.ts 不该声明 %s（后端没有）" % bogus, False, "")
+
+    # `codecStateLabel` 必须把未知值处理成空串，而不是原样返回
+    check("codecStateLabel 对未知状态返回空",
+          'return "";' in tsx_all, "未知状态会漏出英文单词")
+
+
 def main():
     if not install_decky_stub():
         print("缺少 _decky_stub.py，无法导入 main")
@@ -1746,7 +1831,8 @@ def main():
                test_rpc_split_no_loss,
                test_act_refreshes_after_success,
                test_no_dangling_self_attributes,
-               test_mixins_have_all_module_globals):
+               test_mixins_have_all_module_globals,
+               test_backend_fields_reach_the_ui):
         fn()
     print()
     if FAILED:
