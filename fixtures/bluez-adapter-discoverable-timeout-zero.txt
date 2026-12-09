@@ -1,0 +1,3 @@
+# busctl --system get-property org.bluez /org/bluez/hci0 org.bluez.Adapter1 DiscoverableTimeout
+# ⚠️ 这是插件把默认 180 改成 0 之后的真实值 —— 卸载必须还原
+u 0

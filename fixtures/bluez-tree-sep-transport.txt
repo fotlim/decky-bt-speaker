@@ -1,0 +1,6 @@
+# busctl --system tree org.bluez  (2026-12-09, 真机，AAC 已协商但手机未播放)
+/org/bluez
+└─ /org/bluez/hci0
+   └─ /org/bluez/hci0/dev_14_F6_D8_33_D4_42
+      └─ /org/bluez/hci0/dev_14_F6_D8_33_D4_42/sep55
+         └─ /org/bluez/hci0/dev_14_F6_D8_33_D4_42/sep55/fd0

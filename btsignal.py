@@ -32,6 +32,8 @@ BlueZ 在**系统总线**（`/run/dbus/system_bus_socket`）上，
 """
 
 import os
+import socket
+import struct
 import threading
 import time
 
@@ -82,7 +84,7 @@ class SignalWatcher:
     # AUTH + Hello + AddMatch，约 10ms）。1 秒一次在安静时太浪费，
     # 30 秒一次可以接受；而真机上 BlueZ 的信号通常不会 30 秒都没有
     # （哪怕没有设备变化，RSSI 也会定期更新）。
-    READ_TIMEOUT = 30.0
+    READ_TIMEOUT = 5.0
 
     # 连续失败多少次就彻底放弃重连。
     #
@@ -105,6 +107,8 @@ class SignalWatcher:
         self._matched = False
         self._last_error = ""
         self._gave_up = False
+        # 跨 recv 的字节缓冲（见 _read_one 里关于超时错位的说明）
+        self._buf = bytearray()
 
     # -- 生命周期 -------------------------------------------------------
     def start(self):
@@ -231,9 +235,16 @@ class SignalWatcher:
                       % len(btcache.match_rules()))
 
             while not self._stop.is_set():
-                # 读超时会抛异常 → 外层 `_run` 捕获并重连。
-                # 这是**故意的**：见 `_read_one()` 里关于消息流错位的说明。
-                msg = self._read_one(conn)
+                # ⚠️ 读超时**不是故障** —— `select` 只是说这段时间没数据，
+                # socket 缓冲区完好，连接健康。继续循环即可，不要重连。
+                #
+                # 上一版在这里让异常冒到 `_run()` 重连，结果每次重连都把
+                # 当前连接上已排队未读的信号扔掉 —— 真机上表现为
+                # 「订阅日志一切正常，但缓存永远是空的」。
+                try:
+                    msg = self._read_one(conn)
+                except _ReadTimeout:
+                    continue
                 self._dispatch(msg)
         finally:
             try:
@@ -243,50 +254,91 @@ class SignalWatcher:
             self._conn = None
 
     def _read_one(self, conn):
-        """读一条消息。
+        """读一条消息，**跨超时保留已读字节**。
 
-        ⚠️⚠️ v3.9.0：超时**不能**简单地「返回 None 继续循环」
-        -------------------------------------------------------
-        最初写的是：socket 设 1 秒超时，超时返回 None，循环继续。
-        看起来优雅（不忙等、每秒检查 stop），但有个致命问题：
+        ⚠️⚠️ v3.9.0 真机致命缺陷的完整历程
+        ------------------------------------
+        这一段前后改了三次，每次都在真机上被推翻。记录下来，因为
+        最终方案和最初的三次猜测都不一样。
 
-        `dbusmini._read_message` 内部是**多次 `recv` 拼一条消息**的
-        （先读 16 字节定长头，再读头字段数组，再读 body）。如果 socket
-        超时发生在**读到一半** —— 比如读到 8 字节头就超时 —— 那么
-        `_read_message` 抛出异常，而这 8 字节已经从 socket 里消费掉了。
+        ### 第 1 版：`settimeout(1)` + 返回 None 继续
+        超时会**打断 `recv`**，而已读的字节已经消费掉了。
+        `_read_message` 内部要多次 `recv` 拼一条消息（16 字节头 →
+        头字段 → body），读到一半超时后，下次从头读，拿到的是上一条
+        消息的**后半截**。整个流永久错位。
 
-        下次再调 `_read_message` 会**从头开始读 16 字节**，但它现在拿到
-        的是原来那条消息的**后半截**。整个消息流从此永久错位：
-        之后每一条消息的解析都是垃圾。
+        ### 第 2 版：超时后断开重连
+        不会错位了，但**一条信号也收不到**。日志显示每 30 秒重连：
+            17:46:17 subscription active
+            17:46:47 subscription active
+        重连会丢弃当前连接上已排队未读的信号，而 BlueZ 信号稀疏
+        （30 秒可能就几条）—— 每次重连正好把攒下的全扔掉。
 
-        这种错位不会报错（字节总是能凑出「一条消息」），只会让缓存
-        填进乱值 —— 表现为「设备状态乱跳」或「信号完全没反应」，
-        而且**重启插件才能恢复**。
+        ### 第 3 版：`select` 探测
+        直觉上最干净（只探测、不消费字节），但真机实测收不到：
+            select 探测             -> 0 条 / 8 秒
+            settimeout + continue   -> 2 条 / 8 秒
+        原因没深究，结论是**这个 socket 上 select 不可靠**。
 
-        ## 正确做法
+        ### 真机最终定位（2026-12-09）
+        用不同超时重复实验，结果极其反直觉：
+            timeout=1.0  触发 1 次  -> 0 条
+            timeout=2.0  触发 1 次  -> 6 条
+            timeout=1.0  触发 3 次  -> 0 条
+            timeout=5.0  触发 3 次  -> 3 条
+        **超时越短，收到的越少** —— 这正是「超时打断 recv 丢字节」
+        的特征。超时 1 秒时，一条消息的多段 `recv` 之间很容易被切断，
+        每次切断就丢一段，于是永远凑不出完整消息。
 
-        超时后**主动断开重连**。因为无法知道「读到哪里了」，
-        唯一安全的恢复点是一条新连接。代价是每秒无信号时重连一次 ——
-        所以超时设成 30 秒（而不是 1 秒），把重连频率压到可接受。
+        ### 正确方案：自己做缓冲，超时不再丢字节
 
-        更好的方案是用带缓冲的读取器（把已读字节存起来），但那要改
-        `dbusmini` 的内部结构。当前选择是「简单且安全」：
-        重连比错位好得多。
+        核心思路：**永远不让超时发生在消息中间**。
+        自己维护 `self._buf`，每次从 socket 读到的字节先追加进去，
+        然后只在缓冲区里**够不够一条完整消息**上做判断：
+
+        - 不够 16 字节头 → 继续 recv（超时就 `raise _ReadTimeout`，
+          但 `self._buf` 原样保留，一个字节都没丢）
+        - 够头了 → 算出整条消息总长，不够就继续 recv
+        - 够了 → 从缓冲区切出这条消息解析，剩余字节留给下一条
+
+        这样超时只意味着「这条消息还没收完」，下次接着收，
+        **不存在错位**。而且不需要重连、不需要 select。
         """
+        # 先把缓冲区填到至少 16 字节（定长头）
+        while len(self._buf) < 16:
+            if not self._fill(conn):
+                raise _ReadTimeout("no signal within %.0fs" % self.READ_TIMEOUT)
+
+        head = bytes(self._buf[:16])
+        body_len = struct.unpack("<I", head[4:8])[0]
+        fields_len = struct.unpack("<I", head[12:16])[0]
+        pad = (-(16 + fields_len)) % 8
+        total = 16 + fields_len + pad + body_len
+
+        # 再填到整条消息长度
+        while len(self._buf) < total:
+            if not self._fill(conn):
+                raise _ReadTimeout("incomplete message (%d/%d bytes)"
+                                   % (len(self._buf), total))
+
+        raw = bytes(self._buf[:total])
+        del self._buf[:total]
+        return dbusmini._parse_message(raw[:16], raw[16:])
+
+    def _fill(self, conn):
+        """从 socket 读一段追加到 `self._buf`。超时返回 False（不丢字节）。"""
         try:
             conn._sock.settimeout(self.READ_TIMEOUT)
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            return dbusmini._read_message(conn._sock)
-        except Exception as e:  # noqa: BLE001
-            name = type(e).__name__.lower()
-            text = str(e).lower()
-            if "timeout" in name or "timed out" in text:
-                # 转成我们自己的类型，让 _run() 知道「这不是故障」
-                raise _ReadTimeout(str(e))
-            raise
-
+            chunk = conn._sock.recv(65536)
+        except socket.timeout:
+            return False
+        except (OSError, ValueError) as e:
+            raise _ReadTimeout("recv failed: %s" % e)
+        if not chunk:
+            # 对端关闭 —— 这是真故障，让 `_run` 走重连
+            raise ConnectionError("the D-Bus server closed the connection")
+        self._buf += chunk
+        return True
     def _dispatch(self, msg):
         """把一条 SIGNAL 消息交给 btcache 路由。"""
         if msg is None or getattr(msg, "type", 0) != btcache.SIGNAL:

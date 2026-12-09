@@ -1337,7 +1337,21 @@ def test_rpc_split_no_loss():
 
     # main.py 应该真的变小了（拆分没白做）
     n_main = len(_io.open("main.py", encoding="utf-8").read().splitlines())
-    check("main.py 已瘦身（< 1600 行）", n_main < 1600, "%d 行" % n_main)
+    # ⚠️ 原来断言 `< 1600 行`。v3.9.0 后期往 main.py 里加了
+    # `_seed_signal_cache()`（约 60 行，含真机缺陷的完整记录），
+    # 行数涨到 1666 —— 但**拆分本身没有退化**：48 个 RPC 仍在
+    # rpc_mixins.py 里。
+    #
+    # 所以改成验证「拆分还在」而不是「行数小于某个魔数」：
+    # 行数会随注释和真实功能增长，魔数断言只会逼人删文档。
+    n_mixins = len(_io.open("rpc_mixins.py", encoding="utf-8").read().splitlines())
+    check("main.py 仍比拆分前（2006 行）小", n_main < 2006, "%d 行" % n_main)
+    check("RPC 主体仍在 rpc_mixins.py", n_mixins > 1000, "%d 行" % n_mixins)
+    # 真正的判据：RPC 不在 main.py 里
+    _main_src = _io.open("main.py", encoding="utf-8").read()
+    _n_rpc_in_main = _main_src.count("    @_safe")
+    check("main.py 里没有堆着 RPC", _n_rpc_in_main < 10,
+          "main.py 里还有 %d 个 @_safe" % _n_rpc_in_main)
 
 
 
@@ -1875,6 +1889,282 @@ def test_declared_fields_are_actually_read():
           not unused, "发现死字段: %s" % ", ".join(unused))
 
 
+def test_real_transport_paths():
+    """v3.9.0 真机夹具：transport 路径里可能有 `sepNN` 段。
+
+    ## 手写数据里从来没有这个格式
+
+    之前所有夹具和测试用的都是：
+
+        /org/bluez/hci0/dev_XX/fd0
+
+    2026-12-09 在真机上取到的却是：
+
+        /org/bluez/hci0/dev_14_F6_D8_33_D4_42/sep55/fd0
+
+    `sep55` 是 AVDTP 的 Stream End Point 编号。BlueZ 在**协商出编码器
+    之后**会把 transport 挂在 `/sepNN/` 下面 —— 也就是说「能读到编码器」
+    这个场景本身，用的就是带 `sepNN` 的路径。
+
+    ## 这个格式暴露了一个 bug
+
+    `_DEV_RE` 原来锚定结尾（`/dev_([0-9A-Fa-f_]{17})$`），于是
+    `mac_from_path("/org/bluez/hci0/dev_XX/sep55/fd0")` 返回空串。
+
+    当时没炸，只因为 `apply_transport()` 按完整路径存、
+    `transport_for()` 用子串匹配 —— 绕开了这个函数。但「从 transport
+    路径反推设备」是个太自然的操作，留着空返回值迟早出事。
+
+    ## 另外锁住真机的属性签名
+
+    真机实测（AAC 已协商、手机未播放）：
+
+        Codec  = y 2          （2 = MPEG-2,4 AAC）
+        State  = s "idle"     （没在放歌，所以不是 active）
+        Volume = q 127        （100%）
+        Delay  = q 1230       （⚠️ 是 q 不是 u！）
+
+    `Delay` 是 `q` 这一点值得记：手写数据里一直当 `u` 写。
+    `_read_transport()` 目前不读 Delay，所以没造成故障，但夹具要按
+    真实签名存 —— 哪天要读它，才不会又踩一次 16 位的坑（坑 28）。
+    """
+    print("真机 transport 路径与属性")
+
+    import btcache
+    import transport
+
+    # ---- 1. 真实树里的 sepNN 路径能被解析出来 ----
+    tree = io.open("fixtures/bluez-tree-sep-transport.txt", encoding="utf-8").read()
+    paths = transport.parse_transport_paths(tree)
+    want = "/org/bluez/hci0/dev_14_F6_D8_33_D4_42/sep55/fd0"
+    check("从真实树里解析出 sepNN 路径",
+          paths == [want], str(paths))
+
+    # ---- 2. mac_from_path 必须能处理带子路径的对象 ----
+    for path, mac in [
+        ("/org/bluez/hci0/dev_14_F6_D8_33_D4_42", "14:F6:D8:33:D4:42"),
+        ("/org/bluez/hci0/dev_14_F6_D8_33_D4_42/sep55/fd0", "14:F6:D8:33:D4:42"),
+        ("/org/bluez/hci0/dev_14_F6_D8_33_D4_42/fd0", "14:F6:D8:33:D4:42"),
+        ("/org/bluez/hci0/dev_14_F6_D8_33_D4_42/avrcp/player0", "14:F6:D8:33:D4:42"),
+    ]:
+        check("mac_from_path 处理 %s" % path.split("/dev_")[1][:20],
+              btcache.mac_from_path(path) == mac,
+              "得到 %r" % btcache.mac_from_path(path))
+
+    check("适配器路径不该被当成设备",
+          btcache.mac_from_path("/org/bluez/hci0") == "", "")
+
+    # ---- 3. 真实属性值的解析 ----
+    #
+    # 夹具里允许有 `#` 开头的说明行（标明是哪条命令、什么时候取的），
+    # 解析前剥掉。但**数据本身必须是原样**，不能修饰。
+    def _raw(name):
+        lines = [ln for ln in io.open("fixtures/" + name, encoding="utf-8").read().splitlines()
+                 if not ln.strip().startswith("#")]
+        return "\n".join(lines).strip()
+
+    codec_raw = _raw("transport-real-aac-idle-codec.txt")
+    state_raw = _raw("transport-real-aac-idle-state.txt")
+    vol_raw = _raw("transport-real-aac-idle-volume.txt")
+    delay_raw = _raw("transport-real-aac-idle-delay.txt")
+
+    codec_id = transport.parse_int(codec_raw, None)
+    check("Codec = y 2 解析为 2", codec_id == 2, str(codec_id))
+    _, state = transport.parse_props(state_raw)
+    check('State = s "idle" 解析为 idle', state == "idle", repr(state))
+    vol = transport.parse_int(vol_raw, None)
+    check("Volume = q 127 解析为 127", vol == 127, str(vol))
+
+    # Delay 真机是 q（16 位），不是手写数据里的 u
+    dsig, _dval = transport.parse_props(delay_raw)
+    check("Delay 真机签名是 q（不是 u）", dsig == "q", repr(dsig))
+    check("Delay 值 1230 可解析",
+          transport.parse_int(delay_raw, None) == 1230, "")
+
+    # ---- 4. summarize 对 idle 状态判定 ----
+    info = transport.summarize(codec_id=codec_id, state=state, volume=vol)
+    check("codec 名是 AAC",
+          info.get("codec") == "MPEG-2,4 AAC", str(info.get("codec")))
+    check("idle 时 active 为 False", info.get("active") is False, str(info))
+    check("Volume 127 -> 100%", info.get("volume_pct") == 100,
+          str(info.get("volume_pct")))
+
+    # ---- 5. 真实路径能进缓存、也能按 MAC 取回 ----
+    c = btcache.StateCache()
+    btcache.route_signal(c, "/org/bluez/hci0/dev_14_F6_D8_33_D4_42",
+                         btcache.IFACE_PROPS, "PropertiesChanged",
+                         ["org.bluez.Device1", {"Connected": True}, []])
+    btcache.route_signal(c, want, btcache.IFACE_PROPS, "PropertiesChanged",
+                         ["org.bluez.MediaTransport1",
+                          {"Codec": 2, "State": "idle", "Volume": 127}, []])
+    t = c.transport_for("14:F6:D8:33:D4:42")
+    check("sepNN 路径的 transport 能按 MAC 取回",
+          t.get("codec") == 2 and t.get("volume") == 127, str(t))
+
+    # ---- 6. 卸载要还原的 DiscoverableTimeout 真机值是 0 ----
+    dt_raw = _raw("bluez-adapter-discoverable-timeout-zero.txt")
+    dsig2, dval2 = transport.parse_props(dt_raw)
+    check("真机 DiscoverableTimeout = u 0（证实要还原）",
+          dsig2 == "u" and dval2 == "0", "%r %r" % (dsig2, dval2))
+
+
+def test_signal_cache_is_seeded_on_startup():
+    """v3.9.0 真机缺陷：信号缓存从空开始，永远不知道已连的设备。
+
+    ## 真机现象
+
+    手机已连接、`MediaTransport1` 有数据，但：
+
+        cache.stats() = {"alive": true, "events": 12, "devices": 0}
+        cache.connected_macs() = []
+
+    `_read_codec()` 的零 fork 快路径第一行是 `if macs:`，于是永远
+    进不去，每次都退化到 CLI。**功能看起来完全正常**，只是性能收益
+    一点没兑现 —— 没有报错、没有日志、测试全绿。
+
+    ## 根因
+
+    D-Bus 信号是**事件**，不是**状态**。订阅只收订阅之后发生的变化，
+    而插件启动时手机往往早就连好了 —— `Connected: true` 那条信号
+    在几小时前就发过了。
+
+    ## 修复
+
+    启动时用一次 `bluetoothctl devices Connected` 播种已连接的 MAC，
+    属性仍然等信号来填。启动成本从「每次读取都 fork」降到「启动 1 次」。
+    """
+    print("信号缓存播种")
+
+    import btcache
+
+    # ---- 1. 播种前是空的（复现真机状态）----
+    c = btcache.StateCache()
+    check("新缓存 connected_macs 为空", c.connected_macs() == [], "")
+    check("新缓存 available 为 False", c.available() is False, "")
+
+    # ---- 2. 播种后能查到设备 ----
+    c.seed_device("14:F6:D8:33:D4:42", connected=True, name="LIBERTYLIN")
+    check("播种后 connected_macs 有设备",
+          c.connected_macs() == ["14:F6:D8:33:D4:42"], str(c.connected_macs()))
+    d = c.device("14:F6:D8:33:D4:42")
+    check("播种后 connected 为 True", d.get("connected") is True, str(d))
+    check("播种后 name 被记录", d.get("name") == "LIBERTYLIN", str(d))
+
+    # ---- 3. 播种**不算**收到信号 ----
+    #
+    # `available()` 的语义是「订阅真的在工作」。如果播种也算，那么
+    # 订阅线程死掉时 available() 仍会返回 True，调用方会以为缓存新鲜，
+    # 从而跳过 CLI 兜底 —— 拿到的却是越来越旧的数据。
+    check("播种不增加 events", c.stats()["events"] == 0, str(c.stats()))
+    check("播种后 available 仍为 False", c.available() is False, "")
+
+    # ---- 4. 播种后真实信号到达，属性合并进去 ----
+    btcache.route_signal(c, "/org/bluez/hci0/dev_14_F6_D8_33_D4_42/sep55/fd0",
+                         btcache.IFACE_PROPS, "PropertiesChanged",
+                         ["org.bluez.MediaTransport1",
+                          {"Codec": 2, "State": "active", "Volume": 127}, []])
+    t = c.transport_for("14:F6:D8:33:D4:42")
+    check("信号到达后 transport 可查", t.get("codec") == 2, str(t))
+    check("信号到达后 available 为 True", c.available() is True, "")
+    check("播种的设备信息没被信号覆盖",
+          c.device("14:F6:D8:33:D4:42").get("name") == "LIBERTYLIN", "")
+
+    # ---- 5. 空 MAC 不能污染缓存 ----
+    c2 = btcache.StateCache()
+    c2.seed_device("", connected=True)
+    check("空 MAC 不写入缓存", c2.stats()["devices"] == 0, str(c2.stats()))
+
+    # ---- 6. MAC 大小写归一 ----
+    c3 = btcache.StateCache()
+    c3.seed_device("aa:bb:cc:dd:ee:ff", connected=True)
+    check("小写 MAC 归一成大写",
+          c3.connected_macs() == ["AA:BB:CC:DD:EE:FF"], str(c3.connected_macs()))
+
+    # ---- 7. 启动流程里真的调了播种 ----
+    #
+    # 只测 `seed_device()` 本身不够 —— 那个函数可能写好了却没人调用
+    # （这个项目踩过，WORKING.md 坑 30）。必须确认 `_main()` 里接了。
+    src = io.open("main.py", encoding="utf-8").read()
+    code = "\n".join(ln for ln in src.splitlines()
+                     if not ln.strip().startswith("#"))
+    check("main.py 定义了 _seed_signal_cache",
+          "async def _seed_signal_cache" in code, "")
+    check("订阅启动后调用了播种",
+          "await self._seed_signal_cache()" in code,
+          "定义了但没调用（坑 30）")
+    check("播种用的是 devices Connected",
+          '"devices", "Connected"' in code or "'devices', 'Connected'" in code,
+          "查询命令不对")
+
+
+def test_match_rules_have_no_path_namespace():
+    """v3.9.0 真机致命缺陷：`path_namespace` 让订阅收不到任何信号。
+
+    ## 真机对照实验（2026-12-09，同一时间窗口，并行两个连接）
+
+        A  path_namespace='/org/bluez'    ->   0 条 / 30 秒
+        B  仅 PropertiesChanged（无 path）->  10 条 / 30 秒
+
+    信号全部来自 `/org/bluez/hci0/dev_XX/avrcp/player0`。
+
+    ## 为什么这个 bug 极其难发现
+
+    它满足「看起来完全正常」的所有条件：
+
+    - `AddMatch` 三条全部返回 OK
+    - 日志写着 `BlueZ signal subscription active (3 rules)`
+    - `watcher.status()["running"]` 是 True、`matched` 是 True
+    - 没有异常、没有错误码、没有重连
+    - 功能**表面上正常** —— 因为 CLI 兜底路径一直在工作
+
+    唯一的症状是「缓存永远是空的」，而那只会让性能优化失效，
+    不会让功能坏掉。所以我一开始把 `devices=0` 归因于「启动时设备
+    已经连好、信号早发过了」（那个判断也没错，见播种的测试），
+    但**根因是规则过滤掉了全部信号**。
+
+    ## 断言口径
+
+    不是「源码里没有 path_namespace 这个词」—— 注释里还有（要记录
+    这个坑）。要检查**真实的规则字符串**：
+
+        for rule in btcache.match_rules():
+            assert "path_namespace" not in rule
+
+    外加确认规则条数、以及每条都按 sender/interface 正确过滤。
+    """
+    print("D-Bus AddMatch 规则")
+
+    import btcache
+
+    rules = btcache.match_rules()
+    check("有 3 条规则", len(rules) == 3, str(len(rules)))
+
+    for i, rule in enumerate(rules):
+        # ⚠️ 核心断言：任何一条都不能带 path_namespace
+        check("规则 %d 不含 path_namespace" % i,
+              "path_namespace" not in rule,
+              "带 path_namespace 会收不到信号：%s" % rule)
+        check("规则 %d 按 sender 过滤" % i,
+              "sender='org.bluez'" in rule, rule)
+        check("规则 %d 有 type=signal" % i,
+              "type='signal'" in rule, rule)
+
+    # 三条规则各管一件事
+    joined = " ".join(rules)
+    check("有 PropertiesChanged 规则",
+          "member='PropertiesChanged'" in joined, "")
+    check("有 InterfacesAdded 规则",
+          "member='InterfacesAdded'" in joined, "")
+    check("有 InterfacesRemoved 规则",
+          "member='InterfacesRemoved'" in joined, "")
+
+    # 注释放进代码里，确保后来人知道为什么不能加回去
+    src = io.open("btcache.py", encoding="utf-8").read()
+    check("btcache.py 记录了 path_namespace 的坑",
+          "path_namespace" in src and "0 条" in src,
+          "缺少真机实测记录，后来人会把过滤加回去")
+
+
 def main():
     if not install_decky_stub():
         print("缺少 _decky_stub.py，无法导入 main")
@@ -1904,7 +2194,10 @@ def main():
                test_no_dangling_self_attributes,
                test_mixins_have_all_module_globals,
                test_backend_fields_reach_the_ui,
-               test_declared_fields_are_actually_read):
+               test_declared_fields_are_actually_read,
+               test_real_transport_paths,
+               test_signal_cache_is_seeded_on_startup,
+               test_match_rules_have_no_path_namespace):
         fn()
     print()
     if FAILED:

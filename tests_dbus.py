@@ -594,11 +594,29 @@ def test_bluez_signal_cache():
         btcache.IFACE_OBJMGR, "InterfacesRemoved", [["org.bluez.Device1"]])
     check("移除后设备从缓存消失", c.connected_macs() == [], str(c.connected_macs()))
 
-    # ---- 7. AddMatch 规则要按 path 前缀过滤 ----
+    # ---- 7. AddMatch 规则**不能**带 path_namespace ----
+    #
+    # ⚠️⚠️ v3.9.0 真机致命缺陷的回归点。
+    #
+    # 这条断言原来写的是 `all("path_namespace='/org/bluez'" in r ...)` ——
+    # 也就是说：**测试在强制要求那个让订阅失效的写法**。
+    #
+    # 真机对照实验（2026-12-09，并行两个连接、同一时间窗口）：
+    #
+    #     path_namespace='/org/bluez'    ->   0 条 / 30 秒
+    #     不带 path 过滤                  ->  10 条 / 30 秒
+    #
+    # 信号来自 /org/bluez/hci0/dev_XX/avrcp/player0，被 path_namespace
+    # 全部滤掉了。而 AddMatch 返回 OK、日志写 "active (3 rules)"、
+    # running/matched 都是 True —— 一切看起来正常，只是收不到东西。
+    #
+    # 这条断言等于把 bug 锁死在测试里：改代码会让测试变红，
+    # 于是没人敢改。这正是「测试的假设本身是错的」最坏的形态。
     rules = btcache.match_rules()
     check("有 AddMatch 规则", len(rules) >= 2, str(len(rules)))
-    check("规则限定 /org/bluez 前缀",
-          all("path_namespace='/org/bluez'" in r for r in rules), "")
+    check("规则**不**带 path_namespace（真机实测会滤掉全部信号）",
+          all("path_namespace" not in r for r in rules),
+          "带了就会收不到信号：%s" % [r for r in rules if "path_namespace" in r])
 
     # ---- 8. ⚠️ dbusmini 的 b 类型必须是 4 字节（真实 bug 回归）----
     w = dbusmini.Writer()
@@ -809,7 +827,26 @@ def test_signal_watcher_does_not_desync():
     check("READ_TIMEOUT 有值", m is not None, "")
     if m:
         v = float(m.group(1))
-        check("超时 >= 10 秒（避免频繁重连）", v >= 10, "%s" % v)
+        # ⚠️ 原来断言的是 `>= 10 秒`，理由是「超时会触发重连，
+        # 太短会频繁重连」。但 v3.9.0 真机实测证明：
+        #
+        #     重连会**丢弃当前连接上已排队但未读的信号**
+        #
+        # 而 BlueZ 信号是稀疏的（30 秒内可能就那几条）——
+        # 每次重连正好把攒下的信号全扔掉。日志显示每 30 秒
+        # 重连一次，而缓存永远是空的。
+        #
+        # 现在超时不再触发重连，而是 `continue` 继续循环。
+        # 所以超时只影响「最多多久发现一条信号」。
+        check("超时在 1~30 秒之间（太短空转、太长延迟）",
+              1 <= v <= 30, "%s" % v)
+        # 关键：超时不能导致重连
+        src2 = io.open("btsignal.py", encoding="utf-8").read()
+        code2 = "\n".join(ln for ln in src2.splitlines()
+                           if not ln.strip().startswith("#"))
+        check("读超时在监听循环里 continue（不重连）",
+              "except _ReadTimeout:" in code2 and "continue" in code2,
+              "超时会重连 → 丢信号")
         check("超时 <= 120 秒（避免信号延迟过大）", v <= 120, "%s" % v)
 
     # 6. 降级：没有依赖时 start() 返回 False 而不是抛异常
@@ -1041,6 +1078,172 @@ def test_scalar_width_decoding():
     no_vol = transport.summarize(codec_id=0, state="active", volume=None)
     check("Volume None -> volume_pct 为 None",
           no_vol.get("volume_pct") is None, str(no_vol))
+
+
+def test_signal_reader_survives_timeouts():
+    """v3.9.0 真机致命缺陷：超时打断 recv 会让消息流永久错位。
+
+    ## 真机实测（2026-12-09）
+
+    用不同超时重复同一实验，结果极其反直觉：
+
+        timeout=1.0  触发 1 次  -> 0 条
+        timeout=2.0  触发 1 次  -> 6 条
+        timeout=1.0  触发 3 次  -> 0 条
+        timeout=5.0  触发 3 次  -> 3 条
+
+    **超时越短，收到的越少。** 这正是「超时打断 recv 丢字节」的特征：
+    `_read_message` 要多次 `recv` 拼一条消息（16 字节头 → 头字段 →
+    body），超时 1 秒时多段 recv 之间很容易被切断，每次切断就丢一段，
+    于是永远凑不出完整消息。
+
+    而 BlueZ 的 `PropertiesChanged` 信号在真机上是稀疏的 ——
+    30 秒可能就那几条。所以「偶尔丢一条」在实际使用中表现为
+    **一条都收不到**。
+
+    ## 为什么之前的方案都不对
+
+    | 方案 | 结果 |
+    |---|---|
+    | `settimeout` + 返回 None | 错位（丢字节）|
+    | 超时后断开重连 | 收不到（重连丢弃排队信号）|
+    | `select` 探测 | 收不到（这个 socket 上 select 不可靠）|
+    | **自己做缓冲** | ✅ 正确 |
+
+    ## 本测试做什么
+
+    用「每次只给 3 字节、每两次插一次超时」的最恶劣分片，喂一条
+    真实信号字节流：
+
+    - 缓冲方案：78 次尝试后成功解析
+    - 老方案（直接 `_read_message`）：400 次尝试全部失败
+
+    这个对比就是真机上「能收到 / 收不到」的微观复现。
+    """
+    import socket as _socket
+    import btsignal
+    import tests_fakebus as _fb
+
+    raw = _fb.player_status_signal(
+        "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF/avrcp/player0", "playing")
+    check("信号字节流非空", len(raw) > 100, str(len(raw)))
+
+    class _Conn:
+        def __init__(self, sock):
+            self._sock = sock
+
+    class _Trickle:
+        """每次只给 3 字节，每两次插入一次超时 —— 最恶劣的分片。"""
+        def __init__(self, data):
+            self.raw = data
+            self.pos = 0
+            self.n = 0
+
+        def settimeout(self, _t):
+            pass
+
+        def recv(self, _n):
+            self.n += 1
+            if self.n % 2 == 0:
+                raise _socket.timeout("trickle")
+            if self.pos >= len(self.raw):
+                raise _socket.timeout("done")
+            chunk = self.raw[self.pos:self.pos + 3]
+            self.pos += len(chunk)
+            return chunk
+
+    # ---- 1. 缓冲方案：分片 + 超时下仍能解析 ----
+    w = btsignal.SignalWatcher(None, lambda *a: None)
+    w._buf = bytearray()
+    conn = _Conn(_Trickle(raw))
+
+    msg = None
+    attempts = 0
+    for attempts in range(1, 500):
+        try:
+            msg = w._read_one(conn)
+            break
+        except btsignal._ReadTimeout:
+            continue
+        except Exception as e:  # noqa: BLE001
+            check("分片下不该抛别的异常", False, "%s: %s" % (type(e).__name__, e))
+            break
+
+    check("恶劣分片下仍能解析出消息", msg is not None,
+          "500 次尝试都没成功")
+    if msg is not None:
+        check("解析出的 member 正确",
+              msg.member == "PropertiesChanged", str(msg.member))
+        check("解析出的 path 正确",
+              "avrcp/player0" in (msg.path or ""), str(msg.path))
+        check("缓冲区被清空", len(w._buf) == 0, str(len(w._buf)))
+        check("尝试次数合理（<400）", attempts < 400, str(attempts))
+
+    # ---- 2. 关键：缓冲在超时后**不丢字节** ----
+    w2 = btsignal.SignalWatcher(None, lambda *a: None)
+    w2._buf = bytearray()
+
+    class _Half:
+        """第一次给 8 字节（不够 16 字节头），然后一直超时。"""
+        def __init__(self, data):
+            self.raw = data
+            self.given = False
+
+        def settimeout(self, _t):
+            pass
+
+        def recv(self, _n):
+            if not self.given:
+                self.given = True
+                return self.raw[:8]
+            raise _socket.timeout("no more")
+
+    conn2 = _Conn(_Half(raw))
+    try:
+        w2._read_one(conn2)
+        check("不完整消息应抛 _ReadTimeout", False, "居然返回了")
+    except btsignal._ReadTimeout:
+        check("不完整消息抛 _ReadTimeout", True)
+        # 这是核心：8 字节必须还在缓冲区里
+        check("超时后已读的 8 字节仍在缓冲区",
+              len(w2._buf) == 8, "缓冲区 %d 字节" % len(w2._buf))
+
+    # ---- 3. 对照：老方案在同样分片下会失败 ----
+    #
+    # 这一条不是测我们的代码，是**证明这个 bug 是真的** ——
+    # 如果老方案也能成功，说明测试没复现出真机条件。
+    class _Trickle2:
+        def __init__(self, data):
+            self.raw = data
+            self.pos = 0
+            self.n = 0
+
+        def settimeout(self, _t):
+            pass
+
+        def recv(self, _n):
+            self.n += 1
+            if self.n % 2 == 0:
+                raise _socket.timeout("trickle")
+            if self.pos >= len(self.raw):
+                raise _socket.timeout("done")
+            chunk = self.raw[self.pos:self.pos + 3]
+            self.pos += len(chunk)
+            return chunk
+
+    old_sock = _Trickle2(raw)
+    old_ok = False
+    for _ in range(400):
+        try:
+            dbusmini._read_message(old_sock)
+            old_ok = True
+            break
+        except _socket.timeout:
+            continue
+        except Exception:  # noqa: BLE001
+            break
+    check("对照：老方案在同样分片下失败（证明 bug 真实）",
+          old_ok is False, "老方案居然成功了，说明测试没复现真机条件")
 
 
 def test_codec_cache_fallback_boundaries():
@@ -1355,7 +1558,8 @@ def main():
                test_signal_cache_invalidation_points,
                test_signal_watcher_gives_up_gracefully,
                test_bus_error_message_names_the_right_bus,
-               test_scalar_width_decoding):
+               test_scalar_width_decoding,
+               test_signal_reader_survives_timeouts):
         try:
             fn()
         except Exception as e:  # noqa: BLE001

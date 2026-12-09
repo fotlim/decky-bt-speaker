@@ -1,0 +1,2 @@
+# busctl --system get-property org.bluez /org/bluez/hci0/dev_14_F6_D8_33_D4_42/sep55/fd0 org.bluez.MediaTransport1 Delay
+q 1230

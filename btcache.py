@@ -55,7 +55,23 @@ IFACE_OBJMGR = "org.freedesktop.DBus.ObjectManager"
 
 # 从设备对象路径里取 MAC：
 #   /org/bluez/hci0/dev_14_F6_D8_33_D4_42  ->  14:F6:D8:33:D4:42
-_DEV_RE = re.compile(r"/dev_([0-9A-Fa-f_]{17})$")
+#
+# ⚠️ v3.9.0 真机修正：不能锚定结尾
+# ---------------------------------
+# 原来是 `r"/dev_([0-9A-Fa-f_]{17})$"`，要求路径**以 MAC 结尾**。
+# 真机上 transport 对象长这样（2026-12-09 实测）：
+#
+#     /org/bluez/hci0/dev_14_F6_D8_33_D4_42/sep55/fd0
+#                                       ^^^^^^^ 后面还有两段
+#
+# 于是 `mac_from_path()` 对这种路径返回空字符串。当时没造成故障，
+# 只因为 `apply_transport()` 是按**完整路径**存、`transport_for()`
+# 用子串匹配 —— 绕开了这个函数。但任何人以后想「从 transport 路径
+# 反推是哪台设备」都会拿到空串。
+#
+# 去掉 `$` 锚定即可：MAC 段后面跟不跟子路径都能取到。
+# `/dev_` 前缀足够特异，不会误匹配到别的对象。
+_DEV_RE = re.compile(r"/dev_([0-9A-Fa-f_]{17})(?:/|$)")
 # player / transport 路径
 _PLAYER_RE = re.compile(r"/(?:avrcp/)?player(\d+)$")
 _TRANSPORT_RE = re.compile(r"/fd(\d+)$")
@@ -201,6 +217,52 @@ class StateCache:
             self._players.pop(path, None)
             self._transports.pop(path, None)
 
+    def seed_device(self, mac, connected=True, name=""):
+        """用一次 CLI 查询的结果**播种**设备状态。
+
+        ⚠️⚠️ v3.9.0 真机发现的缺陷：缓存从空开始，永远不知道已连的设备
+        ------------------------------------------------------------------
+        信号订阅只能收到**订阅之后发生**的变化。而插件启动时，手机往往
+        早就连好了 —— `Connected: true` 那条信号在几小时前就发过了。
+
+        实测（2026-12-09）：手机已连、`bluetoothctl devices Connected`
+        能看到它、`MediaTransport1` 也有数据，但
+
+            cache.stats() = {"alive": true, "events": 12, "devices": 0, ...}
+            cache.connected_macs() = []
+
+        于是 `_read_codec()` 的「路径 0」（零 fork 的缓存快路径）永远
+        进不去 —— 它第一行就是 `if macs:`。整个信号订阅等于白做，
+        每次都退化到 CLI。而 CLI 路径能拿到编码器，所以**功能看起来
+        正常**，只是性能收益完全没兑现。
+
+        ## 为什么用「播种」而不是「启动时全量枚举」
+
+        全量枚举要 fork `busctl tree` + 逐个读属性，那正是我们想省的。
+        只播种**已连接设备的 MAC**（一次 `bluetoothctl devices Connected`，
+        一次 fork），属性仍然等信号来填。这样：
+
+        - 启动成本：1 次 fork（原本每条路径都要 fork 好几次）
+        - 之后：纯信号，零 fork
+        - 漏掉的信号：由 `_invalidate_signal_cache()` 在写操作后兜底
+
+        ## 为什么 connected 要单独传
+
+        `bluetoothctl devices Connected` 只列出已连接的，所以调用方传
+        `connected=True`。但 `Paired` 状态未知 —— 留空，等信号来补。
+        """
+        mac = (mac or "").upper()
+        if not mac:
+            return
+        with self._lock:
+            d = self._devices.setdefault(mac, {})
+            d["connected"] = bool(connected)
+            if name:
+                d["name"] = name
+            # 不增加 `_events`：播种不算「收到信号」。
+            # `available()` 的语义是「订阅真的在工作」，靠信号证明，
+            # 不能靠我们自己灌的数据自我证明。
+
     # -- 读取（asyncio 线程调用）--------------------------------------
     def adapter(self):
         with self._lock:
@@ -314,19 +376,51 @@ def match_rules():
     为什么不用 `interface='org.bluez.Device1'` 一条通吃：
     BlueZ 的 PropertiesChanged 是从 `org.freedesktop.DBus.Properties`
     接口发出的，`interface=` 过滤的是**信号所属接口**，不是属性所属接口。
-    所以必须按 path 前缀过滤，再在 `route_signal` 里按 body 里的
-    接口名二次分派。
+    所以按 path 前缀过滤，再在 `route_signal` 里按 body 里的接口名二次分派。
+
+    ⚠️⚠️ v3.9.0 真机致命缺陷：`path_namespace` 会过滤掉**所有**信号
+    ------------------------------------------------------------------
+    原规则用的是 `path_namespace='/org/bluez'`，注释还写着「按 path 前缀
+    过滤」—— 但 `path_namespace` 的语义是「**该对象或它的子对象**」，
+    而 D-Bus 规范里它匹配的是 `path == namespace` 或
+    `path` 以 `namespace + "/"` 开头……
+
+    实测（2026-12-09，手机连着、音频在传）：
+
+        A  path_namespace='/org/bluez'   ->   0 条 / 30 秒
+        B  仅 PropertiesChanged（无 path）->  10 条 / 30 秒
+        C  仅 sender='org.bluez'         ->  10 条 / 30 秒
+
+    同一时间窗口、并行两个连接，A 是 0、B 是 10。信号全部来自
+
+        /org/bluez/hci0/dev_14_F6_D8_33_D4_42/avrcp/player0
+
+    也就是说：**订阅了三条规则、全部返回 OK、日志显示
+    "active (3 rules)"，实际一条信号都收不到。** 缓存永远空，
+    `_read_codec()` 的零 fork 快路径永远进不去，整个 D-Bus 订阅
+    等于没做 —— 而日志上看起来一切正常。
+
+    这是本项目最难发现的一类缺陷：**没有报错、没有异常、日志说成功、
+    只是什么都没发生**。
+
+    ## 修复
+
+    去掉 `path_namespace`，只按 `sender` + `interface` + `member` 过滤，
+    在 `route_signal()` 里按 body 的接口名分派（本来就要做这一步）。
+
+    代价：会收到 BlueZ 所有对象的 PropertiesChanged，包括我们不关心的
+    （比如 `GattCharacteristic1`）。但 BlueZ 的信号总量很小 ——
+    实测 30 秒 10 条，全是播放器状态。多收几条再丢弃，远比「收不到」
+    便宜。
     """
     return [
-        # 设备 / 适配器 / 播放器 / transport 的属性变化
+        # 设备 / 适配器 / 播放器 / transport 的属性变化。
+        # ⚠️ 不要加 path_namespace —— 见上面真机实测。
         "type='signal',sender='org.bluez',"
-        "interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',"
-        "path_namespace='/org/bluez'",
+        "interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'",
         # 对象增删（新配对 / 删除 / transport 建立）
         "type='signal',sender='org.bluez',"
-        "interface='org.freedesktop.DBus.ObjectManager',"
-        "member='InterfacesAdded',path_namespace='/org/bluez'",
+        "interface='org.freedesktop.DBus.ObjectManager',member='InterfacesAdded'",
         "type='signal',sender='org.bluez',"
-        "interface='org.freedesktop.DBus.ObjectManager',"
-        "member='InterfacesRemoved',path_namespace='/org/bluez'",
+        "interface='org.freedesktop.DBus.ObjectManager',member='InterfacesRemoved'",
     ]

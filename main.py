@@ -518,6 +518,23 @@ class Plugin(
                 self._log(
                     "BlueZ signal subscription %s"
                     % ("started" if started else "unavailable, falling back to polling"))
+                # ⚠️ v3.9.0 真机修正：订阅启动后必须**播种**已连接的设备。
+                #
+                # 信号订阅只收「订阅之后发生」的变化。而插件启动时手机
+                # 往往早就连好了 —— `Connected: true` 那条信号几小时前
+                # 就发过了。实测（2026-12-09）：
+                #
+                #     events=12, transports=1, devices=0
+                #     connected_macs() = []
+                #
+                # 于是 `_read_codec()` 的零 fork 快路径永远进不去
+                # （第一行就是 `if macs:`），每次退化到 CLI ——
+                # 功能正常，但性能收益一点没兑现。
+                #
+                # 播种只花 1 次 fork（`bluetoothctl devices Connected`），
+                # 之后靠信号维护。这是「一次性成本换长期零轮询」。
+                if started:
+                    await self._seed_signal_cache()
             except Exception as e:  # noqa: BLE001
                 self._log("BlueZ signal subscription failed to start: %s" % e)
                 self.signal_cache = None
@@ -1442,6 +1459,70 @@ class Plugin(
     # ------------------------------------------------------------------
 
 
+
+    async def _seed_signal_cache(self):
+        """启动时把「已连接设备」灌进信号缓存（v3.9.0）。
+
+        ⚠️⚠️ 为什么必须有这一步
+        ----------------------
+        D-Bus 信号是**事件**，不是**状态**。订阅只能收到订阅之后发生的
+        变化 —— 而插件启动时，手机往往早就连好了，`Connected: true`
+        那条信号在几小时前就发过了。
+
+        真机实测（2026-12-09，手机已连、transport 有数据）：
+
+            cache.stats() = {"alive": true, "events": 12,
+                             "devices": 0, "transports": 1}
+            cache.connected_macs() = []
+
+        `_read_codec()` 的零 fork 快路径第一行就是 `if macs:`，于是
+        永远进不去，每次都退化到 CLI。**功能看起来完全正常**（CLI 也能
+        拿到编码器），只是性能收益一点没兑现 —— 这是最容易被忽略的
+        失败模式：没有报错，只是优化没生效。
+
+        ## 只播种 MAC，不播种属性
+
+        `bluetoothctl devices Connected` 一次 fork 就能拿到已连接的
+        MAC 列表。属性（编码器、音量、曲目）仍然等信号来填 ——
+        那才是信号的强项，而且它们变化频繁。
+
+        这样启动成本从「每条读取路径 fork 好几次」降到「启动时 1 次」。
+
+        ## 失败不影响功能
+
+        拿不到就返回，缓存留空，各路径照常走 CLI 兜底。
+        """
+        if self.signal_cache is None or self.bz is None or bt is None:
+            return
+        try:
+            rc, out = await asyncio.wait_for(
+                bt.run_cmd(["bluetoothctl", "devices", "Connected"], timeout=8.0),
+                timeout=10.0)
+        except Exception as e:  # noqa: BLE001
+            self._log("Failed to seed the signal cache: %s" % e)
+            return
+        if rc != 0 or not out:
+            self._log("Signal cache seeding skipped (no connected devices)")
+            return
+
+        seeded = []
+        for line in out.splitlines():
+            # 形如：Device 14:F6:D8:33:D4:42 LIBERTYLIN
+            parts = line.strip().split(None, 2)
+            if len(parts) < 2 or parts[0] != "Device":
+                continue
+            mac = parts[1].strip().upper()
+            name = parts[2].strip() if len(parts) > 2 else ""
+            if not mac:
+                continue
+            self.signal_cache.seed_device(mac, connected=True, name=name)
+            seeded.append(mac)
+
+        if seeded:
+            self._log("Seeded the signal cache with %d connected device(s): %s"
+                      % (len(seeded), ", ".join(seeded)))
+        else:
+            self._log("Signal cache seeding found no usable device lines")
 
     def _invalidate_signal_cache(self, reason=""):
         """清空信号缓存（v3.9.0）。
