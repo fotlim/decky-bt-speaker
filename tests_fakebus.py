@@ -81,6 +81,16 @@ def _write_value(buf, sig, val):
     if sig == "u":
         buf = _align(buf, 4)
         return buf + struct.pack("<I", int(val))
+    if sig == "n":
+        # ⚠️ v3.9.0：`n` 是 **int16**，2 字节。原来这里没有这个分支，
+        # 所以 `MediaTransport1.Volume`（`q`）从来没被构造过 ——
+        # 解码器把 `q` 按 4 字节读的 bug 因此躲过了 201 项测试。
+        buf = _align(buf, 2)
+        return buf + struct.pack("<h", int(val))
+    if sig == "q":
+        # uint16，2 字节
+        buf = _align(buf, 2)
+        return buf + struct.pack("<H", int(val))
     if sig == "y":
         return buf + struct.pack("<B", int(val))
     if sig == "i":
@@ -193,10 +203,25 @@ def player_status_signal(player_path, status="playing", serial=1):
                         "PropertiesChanged", "sa{sv}as", body, serial)
 
 
-def transport_signal(fd_path, state="active", codec=0, serial=1):
-    """造一条 transport 状态变化（含编码器）。"""
-    body = build_props_changed("org.bluez.MediaTransport1",
-                               [("State", "s", state), ("Codec", "y", codec)])
+def transport_signal(fd_path, state="active", codec=0, volume=None, delay=None, serial=1):
+    """造一条 transport 状态变化（含编码器）。
+
+    ⚠️ v3.9.0：`volume` 和 `delay` 是后加的
+    -----------------------------------------
+    原来这条信号只带 `State`（`s`）和 `Codec`（`y`），**从来没带过
+    `Volume`（`q`，16 位）**。而 `_decode_one` 把 `n` / `q` 当成 32 位读，
+    于是「从传输接口读音量」这个本版新增的功能在真机上必然读错 ——
+    可 201 项测试全绿，因为测试数据里根本没有 `q`。
+
+    教训和 v3.9.0 的 5 个夹具 bug 是同一个：**测试数据的类型覆盖
+    比数据量更重要**。一个类型没被测过，就等于没实现。
+    """
+    props = [("State", "s", state), ("Codec", "y", codec)]
+    if volume is not None:
+        props.append(("Volume", "q", volume))
+    if delay is not None:
+        props.append(("Delay", "u", delay))
+    body = build_props_changed("org.bluez.MediaTransport1", props)
     return build_signal(fd_path, "org.freedesktop.DBus.Properties",
                         "PropertiesChanged", "sa{sv}as", body, serial)
 

@@ -386,25 +386,53 @@ def _decode_by_signature(reader, sig):
 
 
 def _decode_one(reader, ch):
-    """解码单个标量类型。"""
+    """解码单个标量类型。
+
+    ⚠️⚠️ v3.9.0：`n` / `q` 是 **16 位**，原来按 4 字节读
+    ------------------------------------------------------
+    原来的分支是 `if ch in ("u", "n", "q", "i"): return reader.u32()`
+    —— 把 16 位的 `n`（int16）/ `q`（uint16）和 32 位的 `u` / `i` 归成
+    一类，一律读 4 字节。
+
+    后果不是「数值略有偏差」，而是**后续所有字段全部错位**：
+
+        q 64 的线上字节     40 00
+        按 u32 读需要 4 字节  40 00 ?? ??
+
+    真实信号里 `q` 后面紧跟别的字段，于是读到的是「64 加上下一个字段
+    的低 16 位」，而且游标多走了 2 字节，后面每一个字段都跟着错。
+
+    这个 bug 对本版影响最直接：`org.bluez.MediaTransport1.Volume`
+    正是 `q`（0-127 绝对音量）。而 Volume 是本版新增的「从传输接口
+    拿音量百分比」的数据来源 —— 也就是说这个功能在真机上必然读错。
+
+    之前 201 项 D-Bus 测试全绿，是因为 `tests_fakebus.py` 的
+    `build_signal` 把 `n` / `q` 写成了正确的 2 字节，但从来没有
+    用 `q` 单独跑过 `_decode_by_signature` —— writer 和 reader 之间
+    唯一被覆盖的类型是 `s` / `u` / `b` / `y`。
+    """
     if ch in ("s", "o"):
         return reader.string()
     if ch == "g":
         return reader.signature()
     if ch == "b":
         return bool(reader.u32())
-    if ch in ("u", "n", "q", "i"):
+    if ch == "u":
         return reader.u32()
+    if ch == "i":
+        return reader.i32()
+    if ch == "n":
+        return reader.i16()
+    if ch == "q":
+        return reader.u16()
     if ch == "y":
         return reader.byte()
-    if ch in ("t", "x"):
-        # 64 位整数：Reader 没有，手工读
-        reader.align(8)
-        return int.from_bytes(reader._take(8), "little", signed=(ch == "x"))
+    if ch == "t":
+        return reader.u64()
+    if ch == "x":
+        return reader.i64()
     if ch == "d":
-        import struct as _struct
-        reader.align(8)
-        return _struct.unpack("<d", reader._take(8))[0]
+        return reader.double()
     return None
 
 

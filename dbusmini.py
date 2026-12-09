@@ -93,6 +93,26 @@ class Writer:
         self.align(4)
         self.buf += struct.pack("<I", int(v) & 0xFFFFFFFF)
 
+    def u16(self, v):
+        self.align(2)
+        self.buf += struct.pack("<H", int(v) & 0xFFFF)
+
+    def i16(self, v):
+        self.align(2)
+        self.buf += struct.pack("<h", int(v))
+
+    def u64(self, v):
+        self.align(8)
+        self.buf += struct.pack("<Q", int(v) & 0xFFFFFFFFFFFFFFFF)
+
+    def i64(self, v):
+        self.align(8)
+        self.buf += struct.pack("<q", int(v))
+
+    def double(self, v):
+        self.align(8)
+        self.buf += struct.pack("<d", float(v))
+
     def string(self, s):
         b = str(s).encode("utf-8")
         self.align(4)
@@ -149,9 +169,33 @@ class Reader:
     def byte(self):
         return self._take(1)[0]
 
+    def u16(self):
+        self.align(2)
+        return struct.unpack("<H", self._take(2))[0]
+
+    def i16(self):
+        self.align(2)
+        return struct.unpack("<h", self._take(2))[0]
+
+    def u64(self):
+        self.align(8)
+        return struct.unpack("<Q", self._take(8))[0]
+
+    def i64(self):
+        self.align(8)
+        return struct.unpack("<q", self._take(8))[0]
+
+    def double(self):
+        self.align(8)
+        return struct.unpack("<d", self._take(8))[0]
+
     def u32(self):
         self.align(4)
         return struct.unpack("<I", self._take(4))[0]
+
+    def i32(self):
+        self.align(4)
+        return struct.unpack("<i", self._take(4))[0]
 
     def string(self):
         n = self.u32()

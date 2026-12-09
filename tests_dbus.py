@@ -922,6 +922,121 @@ def test_nested_signature_decoding():
           c.device("14:F6:D8:33:D4:42").get("name") == "LIBERTYLIN", "")
 
 
+def test_scalar_width_decoding():
+    """v3.9.0：D-Bus 标量的**宽度**必须按类型走，不能一律 4 字节。
+
+    ## 这个 bug 为什么能躲过 201 项测试
+
+    原来的分支是：
+
+        if ch in ("u", "n", "q", "i"):
+            return reader.u32()
+
+    把 16 位的 `n`（int16）/ `q`（uint16）和 32 位的 `u` / `i` 归成一类。
+    而测试数据里**从来没有出现过 `q`**：
+
+    - `tests_fakebus.transport_signal()` 只带 `State`（`s`）和 `Codec`（`y`）
+    - `_write_value()` 干脆不支持 `q` 和 `n`，遇到就 `raise ValueError`
+
+    所以「从 MediaTransport1 读音量」这个 v3.9.0 新增的功能，
+    在真机上必然读错 —— 而 201 项测试全绿。
+
+    ## 后果不是「数值略有偏差」
+
+        q 64 的线上字节      40 00
+        按 u32 读要 4 字节    40 00 ?? ??
+
+    游标多走 2 字节，于是 `Volume` 后面**每一个字段都跟着错位**。
+    实测：`Volume=64` 读成 `5`，`Delay` 直接变成 `None`（越界被吞）。
+    """
+    # ---- 1. 每个标量类型单独往返 ----
+    import btcache
+    import btsignal
+    import tests_fakebus
+    import transport
+
+    cases = [
+        ("y", 200, struct.pack("<B", 200)),
+        ("n", -3, struct.pack("<h", -3)),
+        ("q", 64, struct.pack("<H", 64)),
+        ("i", -7, struct.pack("<i", -7)),
+        ("u", 7, struct.pack("<I", 7)),
+        ("t", 2 ** 40, struct.pack("<Q", 2 ** 40)),
+        ("x", -(2 ** 40), struct.pack("<q", -(2 ** 40))),
+        ("d", 3.5, struct.pack("<d", 3.5)),
+        ("b", True, struct.pack("<I", 1)),
+    ]
+    for sig, val, raw in cases:
+        r = dbusmini.Reader(raw)
+        got = btsignal._decode_by_signature(r, sig)
+        want_len = len(raw)
+        check("标量 %s 解出 %r" % (sig, val), got == (val,), "得到 %r" % (got,))
+        check("标量 %s 只消耗 %d 字节" % (sig, want_len),
+              r.pos == want_len, "消耗了 %d" % r.pos)
+
+    # ---- 2. 16 位类型必须和 32 位区分开 ----
+    # 若 `q` 仍按 4 字节读，两个连续 `q` 会读成 1 个错误值 + 越界
+    raw = struct.pack("<HH", 64, 100)
+    r = dbusmini.Reader(raw)
+    got = btsignal._decode_by_signature(r, "qq")
+    check("连续两个 q 各自解对", got == (64, 100), "得到 %r" % (got,))
+    check("连续两个 q 消耗 4 字节", r.pos == 4, "消耗 %d" % r.pos)
+
+    # ---- 3. 真实 MediaTransport1 信号端到端 ----
+    # 这条路径就是 `_read_codec()` / 音量百分比的数据来源
+    raw = tests_fakebus.transport_signal(
+        "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF/fd0",
+        state="active", codec=0, volume=64, delay=150)
+    msg = dbusmini._parse_message(raw[:16], raw[16:])
+    decoded = btsignal._decode_by_signature(msg.reader(), msg.signature)
+    check("transport 信号解出三段", len(decoded) == 3, str(decoded))
+    if len(decoded) == 3:
+        _iface, props, invalidated = decoded
+        check("transport 的 Codec=0（SBC）",
+              props.get("Codec") == 0, str(props.get("Codec")))
+        check("transport 的 State=active",
+              props.get("State") == "active", str(props.get("State")))
+        # ⚠️ 修复前这里读成 5
+        check("transport 的 Volume=64",
+              props.get("Volume") == 64, "得到 %r（修复前是 5）" % (props.get("Volume"),))
+        # ⚠️ 修复前这里直接丢失
+        check("transport 的 Delay=150",
+              props.get("Delay") == 150, "得到 %r（修复前丢失）" % (props.get("Delay"),))
+        check("invalidated 是空列表", invalidated == [], str(invalidated))
+
+    # ---- 4. Volume 必须真的进缓存，且 0 也要存住 ----
+    c = btcache.StateCache()
+    btcache.route_signal(c, msg.path, msg.interface, msg.member, decoded)
+    t = c.transport_for("AA:BB:CC:DD:EE:FF")
+    check("transport 进入缓存", isinstance(t, dict), str(t))
+    if isinstance(t, dict):
+        check("缓存里的 volume=64", t.get("volume") == 64, str(t))
+        check("缓存里的 codec=0（不能用真假判断）",
+              t.get("codec") == 0 and "codec" in t, str(t))
+
+    # 音量 0 是合法值（静音），不能被当成「没有值」
+    raw0 = tests_fakebus.transport_signal(
+        "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF/fd0",
+        state="active", codec=0, volume=0)
+    msg0 = dbusmini._parse_message(raw0[:16], raw0[16:])
+    dec0 = btsignal._decode_by_signature(msg0.reader(), msg0.signature)
+    c0 = btcache.StateCache()
+    btcache.route_signal(c0, msg0.path, msg0.interface, msg0.member, dec0)
+    t0 = c0.transport_for("AA:BB:CC:DD:EE:FF")
+    check("音量 0 也能存进缓存",
+          isinstance(t0, dict) and t0.get("volume") == 0, str(t0))
+
+    # ---- 5. 结论边界：音量换算 ----
+    # 换算逻辑在 `transport.summarize()` 里，0-127 -> 0-100%
+    for vol, want in [(64, 50), (0, 0), (127, 100), (200, 100), (32, 25)]:
+        got = transport.summarize(codec_id=0, state="active", volume=vol)
+        check("Volume %r -> %d%%" % (vol, want),
+              got.get("volume_pct") == want, str(got.get("volume_pct")))
+    no_vol = transport.summarize(codec_id=0, state="active", volume=None)
+    check("Volume None -> volume_pct 为 None",
+          no_vol.get("volume_pct") is None, str(no_vol))
+
+
 def test_codec_cache_fallback_boundaries():
     """v3.9.0：信号缓存的编码器分支，边界条件必须正确。
 
@@ -1233,7 +1348,8 @@ def main():
                test_codec_cache_fallback_boundaries,
                test_signal_cache_invalidation_points,
                test_signal_watcher_gives_up_gracefully,
-               test_bus_error_message_names_the_right_bus):
+               test_bus_error_message_names_the_right_bus,
+               test_scalar_width_decoding):
         try:
             fn()
         except Exception as e:  # noqa: BLE001
