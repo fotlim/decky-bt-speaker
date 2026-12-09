@@ -2169,6 +2169,73 @@ def test_eq_curve_data():
           [[100.0, 3.0]], str(eq.curve_of([("bq_peaking", 100.0, 3.0, 1.0), "bad", None])))
 
 
+def test_transport_summarize_boundaries():
+    """v3.9.0：`transport.summarize()` 的边界必须全部正确。
+
+    ## 为什么单独测
+
+    `summarize()` 是**编码器显示的唯一来源**（`_read_codec` 优先走它）。
+    它返回的 `codec` 空不空，直接决定界面上那个胶囊显示不显示。
+
+    这里锁住四个容易错的点：
+
+    1. **`codec_id=0` 是 SBC**，不是「没有值」。用真值判断会把它当空。
+    2. **`0xFF` 是厂商自定义**，不是未知。BlueZ 会真的返回 255。
+    3. **没有 codec 时返回空字符串**（不是 `None`，前端按字符串处理）。
+    4. **`state` 与 `active` 要分开**：`idle` 时 codec 仍有值
+       （链路建立了但没在传流），不能因为 `active=False` 就把 codec 抹掉。
+
+    第 4 点尤其容易搞错：用户暂停音乐时 `State` 变 `idle`，
+    但编码器还是那个 —— 界面上不该突然空白。
+    """
+    import transport
+
+    # 1. codec_id=0 是 SBC
+    r = transport.summarize(codec_id=0, state="active", volume=64)
+    check("codec_id=0 -> SBC", r["codec"] == "SBC", str(r))
+    check("SBC 的 codec_id 是 0", r["codec_id"] == 0, str(r))
+    check("active=True", r["active"] is True, str(r))
+    check("volume 64/127 -> 50%", r["volume_pct"] == 50, str(r))
+
+    # 2. AAC
+    r = transport.summarize(codec_id=2, state="active")
+    check("codec_id=2 -> AAC", "AAC" in r["codec"], str(r))
+
+    # 3. 0xFF 是厂商自定义（不是「未知」）
+    r = transport.summarize(codec_id=0xFF, state="active")
+    check("codec_id=0xFF -> Vendor Specific",
+          r["codec"] == "Vendor Specific", str(r))
+
+    # 4. 没有 codec 时是空字符串，不是 None
+    r = transport.summarize(codec_id=None, state="pending")
+    check("无 codec 时返回空字符串",
+          r["codec"] == "" and isinstance(r["codec"], str), str(r))
+    check("无 codec 时 codec_id 为 None", r["codec_id"] is None, str(r))
+    check("pending 不算 active", r["active"] is False, str(r))
+
+    # 5. 空参数不崩
+    r = transport.summarize()
+    check("空参数不崩", isinstance(r, dict), str(r))
+    check("空参数 codec 为空", r["codec"] == "", str(r))
+
+    # 6. ⚠️ idle 时 codec 仍要有值（暂停音乐 ≠ 编码器消失）
+    r = transport.summarize(codec_id=0, state="idle")
+    check("idle 时 codec 仍有值（暂停不该抹掉编码器）",
+          r["codec"] == "SBC", str(r))
+    check("idle 时 active 为 False", r["active"] is False, str(r))
+
+    # 7. 已知编码器表要覆盖常见的那几个
+    for cid, name in ((0, "SBC"), (2, "AAC"), (4, "aptX"), (8, "LDAC")):
+        check("CODEC_NAMES 含 %s" % name,
+              name in transport.CODEC_NAMES.get(cid, ""),
+              transport.CODEC_NAMES.get(cid))
+
+    # 8. 全部编码器 ID 都能映射到非空名字
+    bad = [k for k, v in transport.CODEC_NAMES.items() if not v]
+    check("所有已知编码器都有名字", not bad, str(bad))
+
+
+
 if __name__ == "__main__":
     for fn in (test_parse_kv, test_mac, test_devices, test_info, test_volume,
                test_sink, test_adapter_flags, test_edge, test_wp_config,
@@ -2182,7 +2249,8 @@ if __name__ == "__main__":
                test_panel_guard,
                test_dim_timeout_uses_audio, test_dim_timeout_not_dimmed,
                test_avrcp_duration_is_microseconds, test_media_transport_codec,
-               test_eq_curve_data):
+               test_eq_curve_data,
+               test_transport_summarize_boundaries):
         fn()
     print()
     if FAILED:
