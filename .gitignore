@@ -17,3 +17,6 @@ _test_settings.json
 #      dist 里还是旧版本）
 # 本地开发和打 Release 时照常 rollup 构建，只是不进 git。
 dist/
+
+# 前端测试的编译产物（tests_frontend.py 每次重新生成）
+_tsout/
