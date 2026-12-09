@@ -1152,6 +1152,59 @@ def test_signal_watcher_gives_up_gracefully():
     w.stop()
 
 
+def test_bus_error_message_names_the_right_bus():
+    """v3.9.0：连不上时要说是**哪条**总线。
+
+    ## 为什么这个细节重要
+
+    `btsignal.py` 订阅 BlueZ 时连的是**系统总线**
+    （`/run/dbus/system_bus_socket`），不是会话总线。
+    但 `connect()` 的错误文案原来一律写 "session bus"。
+
+    真机上如果系统总线连不上，日志会写：
+
+        cannot connect to the session bus at /run/dbus/system_bus_socket
+
+    前半句说 session、后半句给 system 路径 —— 自相矛盾。
+    排查的人会去查会话总线（那是另一条总线、另一批可能的原因），
+    方向直接错了。
+
+    **这类「错误信息指向错误方向」的缺陷，比没有信息更糟**：
+    它让人花时间去验证一个不存在的假设。
+    """
+    import io as _io
+
+    s = _io.open("dbusmini.py", encoding="utf-8").read()
+
+    # 1. 必须区分两条总线
+    check("区分 system / session 总线",
+          'kind = "system bus" if "system_bus"' in s, "")
+
+    # 2. 文案要用插值，不能硬编码某一条
+    check("文案用 %s 插入总线类型",
+          "cannot connect to the %s at %s" in s, "")
+    check("不再硬编码 session bus 错误",
+          "cannot connect to the session bus at %s" not in s, "")
+
+    # 3. 两条路径的判定逻辑正确
+    def _kind(path):
+        return "system bus" if "system_bus" in str(path) else "session bus"
+
+    check("系统总线路径识别正确",
+          _kind("/run/dbus/system_bus_socket") == "system bus", "")
+    check("/var/run 软链也识别",
+          _kind("/var/run/dbus/system_bus_socket") == "system bus", "")
+    check("会话总线路径识别正确",
+          _kind("/run/user/1000/bus") == "session bus", "")
+
+    # 4. btsignal 确实传的是系统总线路径
+    bs = _io.open("btsignal.py", encoding="utf-8").read()
+    check("btsignal 用系统总线路径",
+          "system_bus_socket" in bs, "")
+    check("btsignal 从 SYSTEM_BUS_PATHS 里找",
+          "SYSTEM_BUS_PATHS" in bs, "")
+
+
 def main():
     for fn in (test_dbus_writer_alignment,
                test_dbus_signature_and_string_roundtrip,
@@ -1179,7 +1232,8 @@ def main():
                test_nested_signature_decoding,
                test_codec_cache_fallback_boundaries,
                test_signal_cache_invalidation_points,
-               test_signal_watcher_gives_up_gracefully):
+               test_signal_watcher_gives_up_gracefully,
+               test_bus_error_message_names_the_right_bus):
         try:
             fn()
         except Exception as e:  # noqa: BLE001

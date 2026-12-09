@@ -395,7 +395,17 @@ def _error_text(msg):
 
 
 def connect(bus_path=None, timeout=10.0):
-    """连上会话总线并完成 Hello。返回 Connection。"""
+    """连上 D-Bus 总线并完成 Hello。返回 Connection。
+
+    ⚠️ v3.9.0：`bus_path` 显式传入时**可能是系统总线**。
+
+    `btsignal.py` 订阅 BlueZ 信号时传的是
+    `/run/dbus/system_bus_socket`（系统总线），不是会话总线。
+    但下面的错误文案原来一律写 "session bus" —— 真机上连不上时，
+    日志会把人引向「会话总线有问题」，而实际要查的是系统总线。
+
+    所以文案改成如实描述实际尝试的路径。
+    """
     if bus_path is None:
         uid = _uid()
         runtime = os.environ.get("XDG_RUNTIME_DIR")
@@ -415,7 +425,10 @@ def connect(bus_path=None, timeout=10.0):
         sock.connect(bus_path)
     except OSError as e:
         sock.close()
-        raise DbusError("cannot connect to the session bus at %s: %s" % (bus_path, e))
+        # 如实说明尝试的是哪条总线 —— 系统总线与会话总线的排查方向完全不同
+        kind = "system bus" if "system_bus" in str(bus_path) else "session bus"
+        raise DbusError("cannot connect to the %s at %s: %s"
+                        % (kind, bus_path, e))
 
     try:
         sock.sendall(b"\x00")
