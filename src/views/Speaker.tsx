@@ -194,6 +194,15 @@ export function Speaker() {
     try {
       await fn();
       if (okMsg) toaster.toast({ title: okMsg, body: "" });
+      // ⚠️ v3.9.0：操作成功后**立刻刷新**，不等下一次轮询。
+      //
+      // 原来这里不刷新，界面上的音量数字要等 2~8 秒后的下一次 status()
+      // 才变。用户连点几下「+10%」看不到任何反馈，会以为按钮坏了 ——
+      // 这类「操作没反馈」比功能缺失更伤体感。
+      //
+      // 为什么放在 act() 里而不是每个调用点：这里所有操作都改了后端状态，
+      // 改完就该同步界面。逐个加容易漏（原来 8 个音量按钮一个都没加）。
+      refresh();
     } catch (e) {
       toaster.toast({ title: t("toast.failed"), body: errMsg(e) });
     } finally {

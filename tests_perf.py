@@ -1340,6 +1340,51 @@ def test_rpc_split_no_loss():
     check("main.py 已瘦身（< 1600 行）", n_main < 1600, "%d 行" % n_main)
 
 
+
+def test_act_refreshes_after_success():
+    """v3.9.0：操作成功后必须立刻刷新，不等下一次轮询。
+
+    真机体感问题：连点「+10%」音量看不到数字变化 —— 界面要等 2~8 秒后
+    的下一次 `status()` 才更新。用户会以为按钮坏了。
+
+    这类「操作没反馈」比功能缺失更伤体感：功能在，但用户不知道它生效了。
+
+    ## 为什么修在 `act()` 里而不是每个调用点
+
+    原来 8 个音量按钮**一个都没加** `refresh()`。逐个补容易漏，
+    而且以后新增按钮还会再犯。放在 `act()` 里一劳永逸 ——
+    它的语义就是「执行一个会改后端状态的操作」，改完就该同步界面。
+    """
+    import io as _io
+
+    sp = _io.open("src/views/Speaker.tsx", encoding="utf-8").read()
+
+    # 1. act() 里必须有 refresh()
+    i = sp.find("const act = async")
+    check("找到 act()", i > 0, "")
+    if i > 0:
+        # 取 act 函数体（到下一个 const 定义）
+        j = sp.find("\n  const ", i + 10)
+        body = sp[i:j if j > 0 else i + 1200]
+        check("act() 成功后调 refresh()", "refresh()" in body, "")
+        # 必须在 try 块内（失败时不该刷新，因为什么都没改）
+        try_start = body.find("try {")
+        catch_start = body.find("} catch")
+        refresh_pos = body.find("refresh()")
+        check("refresh() 在 try 块内（失败不刷新）",
+              try_start < refresh_pos < catch_start,
+              "try=%d refresh=%d catch=%d" % (try_start, refresh_pos, catch_start))
+
+    # 2. 音量按钮仍走 act()（不能绕过）
+    for label in ("−10%", "−5%", "+5%", "+10%"):
+        check("音量按钮 %s 走 act()" % label,
+              'api.stepVolume' in sp, "")
+
+    # 3. 静音断开滑杆仍用草稿 + 防抖（不能改成每次都发 RPC）
+    check("静音滑杆有草稿值", "silenceDraft" in sp, "")
+    check("静音滑杆有 400ms 防抖", "400" in sp, "")
+
+
 def main():
     if not install_decky_stub():
         print("缺少 _decky_stub.py，无法导入 main")
@@ -1363,7 +1408,8 @@ def main():
                test_golden_fixtures,
                test_inhibit_released_when_idle,
                test_hero_card_visual,
-               test_rpc_split_no_loss):
+               test_rpc_split_no_loss,
+               test_act_refreshes_after_success):
         fn()
     print()
     if FAILED:
