@@ -86,16 +86,97 @@ DEFAULT_PRESET = "flat"
 
 
 def preset_list():
-    """给前端用的预设清单。"""
+    """给前端用的预设清单。
+
+    ⚠️ v3.9.0：新增 `curve` 字段 —— 供前端画迷你频响曲线。
+
+    为什么要把曲线数据传给前端，而不是前端硬编码：
+    --------------------------------------------------
+    前端硬编码等于把 `PRESETS` 抄一份到 TypeScript 里，两处会漂移
+    （改了 EQ 却忘了改前端图）。而且 `custom`（AutoEQ 导入）的曲线是
+    运行时才知道的，硬编码根本画不出来。
+
+    `curve` 的形状：`[[freq, gain], ...]`，按频率升序。
+    - `flat` 返回空数组（前端据此画一条直线）
+    - `custom` 由调用方传入实际解析出的 filters
+
+    只传 (freq, gain) 两个数，不传 type/q —— 迷你曲线只有 5~10 段、
+    几十像素高，画不出 Q 值的宽窄，传了也是浪费。
+    """
     return [
         {
             "key": k,
             "label_key": v["label_key"],
             "desc_key": v["desc_key"],
             "bands": len(v["filters"]),
+            # ⚠️ 必须按频率排序：`PRESETS` 里的 filters 是按「设计意图」排的
+            # （如 bright 先写 3200 再写 8000 再写 400），前端画折线会连成
+            # 来回折返的乱线。`curve_of()` 内部已排序，这里统一走它。
+            "curve": curve_of(v["filters"]),
         }
         for k, v in PRESETS.items()
     ]
+
+
+def curve_of(filters):
+    """从任意 filters 列表提取 `[[freq, gain], ...]`（给 custom 预设用）。
+
+    为什么单独一个函数而不是在 `preset_list` 里内联：
+    `custom` 的 filters 来自 AutoEQ 文件解析，不在 `PRESETS` 表里，
+    调用点不同。抽出来两边共用同一套提取逻辑，避免形状不一致。
+    """
+    out = []
+    for item in (filters or []):
+        try:
+            _typ, freq, gain, _q = item
+            out.append([float(freq), float(gain)])
+        except (TypeError, ValueError):
+            continue
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+# 从已写入的 filter-chain 配置里反向提取 filters。
+#
+# 为什么需要反向解析：
+# ------------------
+# `custom` 预设（AutoEQ 导入）的 filters 只存在于写好的配置文件里 ——
+# 导入时的原始解析结果没有持久化到 settings。要让前端画出这条曲线，
+# 只能把配置文件读回来解析。
+#
+# 匹配 `build_filters_block()` 写出的格式：
+#     { type = bq_peaking freq = 105 gain = 5.5 q = 0.7 }
+_FILTER_RE = re.compile(
+    r"\{\s*type\s*=\s*(\S+)\s+freq\s*=\s*([-\d.]+)\s+gain\s*=\s*([-\d.]+)\s+q\s*=\s*([-\d.]+)\s*\}")
+
+
+def parse_conf_filters(text):
+    """从 filter-chain 配置文本里反向解析出 filters 列表。
+
+    返回 `[(type, freq, gain, q), ...]`，解析失败的条目跳过。
+    """
+    out = []
+    for m in _FILTER_RE.finditer(text or ""):
+        typ, freq, gain, q = m.groups()
+        try:
+            out.append((typ, float(freq), float(gain), float(q)))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def read_conf_curve(path=None):
+    """读已写入的 EQ 配置，返回它的曲线 `[[freq, gain], ...]`。
+
+    读不到文件 / 解析失败时返回空列表（前端会画一条直线，不会崩）。
+    """
+    p = path or EqConfig.conf_path()
+    try:
+        with open(p, "r", encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return []
+    return curve_of(parse_conf_filters(text))
 
 
 def _fmt(v):

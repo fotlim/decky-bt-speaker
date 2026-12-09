@@ -107,10 +107,19 @@ export function QamAudio({
               key: p.key,
               label: t(p.label_key),
               desc: t(p.desc_key),
+              // v3.9.0：迷你频响曲线。数据来自后端（`eq.preset_list()` 的
+              // `curve` 字段），不在前端硬编码 —— 否则改 EQ 会忘了改图。
+              curve: p.curve,
             })),
-            // 自定义曲线（AutoEQ 导入的）不在预设列表里，单独给一项
+            // 自定义曲线（AutoEQ 导入的）不在预设列表里，单独给一项。
+            // 它的曲线形状运行时才知道，由后端从解析出的 filters 提供。
             ...(state.eq?.preset === "custom"
-              ? [{ key: "custom", label: t("eq.custom"), desc: t("eq.customActive") }]
+              ? [{
+                  key: "custom",
+                  label: t("eq.custom"),
+                  desc: t("eq.customActive"),
+                  curve: state.eq?.custom_curve,
+                }]
               : []),
           ]}
           value={state.eq?.preset || "flat"}

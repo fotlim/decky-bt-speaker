@@ -129,6 +129,13 @@ export interface EqPreset {
   label_key: string;
   desc_key: string;
   bands: number;
+  /**
+   * 迷你频响曲线的数据点 `[[freq, gain], ...]`（v3.9.0）。
+   *
+   * 后端传而不是前端硬编码 —— 否则改 EQ 会忘了改图，两处漂移。
+   * `flat` 是空数组（前端画一条直线）。
+   */
+  curve?: [number, number][];
 }
 
 export interface EqInfo {
@@ -136,6 +143,12 @@ export interface EqInfo {
   preset: string;
   presets: EqPreset[];
   path: string;
+  /**
+   * 当前自定义曲线（AutoEQ 导入）的数据点（v3.9.0）。
+   *
+   * 只在 `preset === "custom"` 时有值。形状和 `EqPreset.curve` 一致。
+   */
+  custom_curve?: [number, number][];
 }
 
 export interface NormalizeInfo {

@@ -1100,6 +1100,23 @@ class Plugin(
                 self._log("Failed to read the codec: %s" % e)
         return codec
 
+    def _custom_eq_curve(self):
+        """读自定义 EQ 曲线的数据点，给前端的迷你曲线用（v3.9.0）。
+
+        `custom` 预设的 filters 只存在于写好的配置文件里 —— AutoEQ 导入时
+        的解析结果没有持久化到 settings。所以这里把配置读回来反向解析。
+
+        只在 `eq_preset == "custom"` 时才调用（读文件比查表贵）。
+        读不到就返回空列表，前端画一条直线，不会崩。
+        """
+        if eq is None:
+            return []
+        try:
+            return eq.read_conf_curve()
+        except Exception as e:  # noqa: BLE001
+            self._log("Failed to read the custom EQ curve: %s" % e)
+            return []
+
     async def _read_transport(self):
         """读第一个 MediaTransport1 对象的属性，返回 transport.summarize() 结果。
 

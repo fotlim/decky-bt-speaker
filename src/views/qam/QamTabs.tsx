@@ -24,6 +24,7 @@
  */
 import { Focusable } from "@decky/ui";
 import { COLORS, RADIUS, FONT } from "../../theme";
+import { EqCurve } from "./EqCurve";
 
 export interface QamTabDef {
   key: string;
@@ -110,7 +111,19 @@ export function QamTabs({
 export function QamOptionRows({
   options, value, onPick, disabled = false, compact = false,
 }: {
-  options: { key: string; label: string; desc?: string }[];
+  options: {
+    key: string;
+    label: string;
+    desc?: string;
+    /**
+     * 迷你频响曲线的数据点（v3.9.0）。
+     *
+     * 只有 EQ 预设会传 —— 编码器/延迟选项没有「形状」可画。
+     * 数据来自后端的 `eq.preset_list()`，不在前端硬编码，
+     * 否则改 EQ 会忘了改图，两处漂移。
+     */
+    curve?: [number, number][];
+  }[];
   value: string;
   onPick: (key: string) => void;
   disabled?: boolean;
@@ -176,6 +189,15 @@ export function QamOptionRows({
                   color: COLORS.dim, marginTop: 2, lineHeight: 1.45,
                 }}>
                   {o.desc}
+                </span>
+              )}
+              {/* v3.9.0：EQ 预设的迷你频响曲线。
+                  只在**选中项**画 —— 五个预设全画会让列表高度翻倍，
+                  而用户只需要确认「我选的这条长什么样」。
+                  未选中项的文字名已经足够区分。 */}
+              {on && o.curve && (
+                <span style={{ display: "block", marginTop: 4 }}>
+                  <EqCurve curve={o.curve} active />
                 </span>
               )}
             </span>

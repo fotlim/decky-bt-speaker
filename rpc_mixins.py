@@ -213,6 +213,14 @@ class RpcAdapterMixin:
                 "preset": self.settings.get("eq_preset", "flat"),
                 "presets": (eq.preset_list() if eq is not None else []),
                 "path": (eq.EqConfig.conf_path() if eq is not None else ""),
+                # v3.9.0：自定义曲线的形状（AutoEQ 导入的）。
+                #
+                # 为什么需要它：`custom` 预设的曲线来自运行时解析的 AutoEQ
+                # 文件，不在 `PRESETS` 表里，前端没法从 `presets` 拿到。
+                # 只在当前选的是 custom 时才去读文件（读文件比查表贵）。
+                "custom_curve": (self._custom_eq_curve()
+                                 if self.settings.get("eq_preset") == "custom"
+                                 and eq is not None else []),
             },
             "output": {
                 "multi": self.settings.get("multi_output", False),

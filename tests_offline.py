@@ -2103,6 +2103,72 @@ def test_media_transport_codec():
     check("音量负值夹紧", transport.summarize(0, "active", -5)["volume_pct"] == 0, "")
 
 
+def test_eq_curve_data():
+    """v3.9.0：EQ 预设要提供迷你频响曲线的数据点。
+
+    原来预设只显示文字（「低音增强」「人声」「明亮」），用户得靠想象
+    判断「明亮」比「低音增强」差多少 —— 而 EQ 本来就是**形状**问题。
+
+    这个测试锁住四件事：
+
+      1. `preset_list()` 的每条都带 `curve`，形状是 `[[freq, gain], ...]`
+      2. **曲线按频率升序** —— `PRESETS` 里的 filters 是按设计意图排的
+         （bright 先写 3200 再写 8000 再写 400），不排序的话前端会连成
+         来回折返的乱线
+      3. `flat` 是空数组（前端据此画一条直线）
+      4. 写入配置后能**反向解析**回来（`custom` 预设靠这条路画曲线，
+         因为它的 filters 不在 `PRESETS` 表里）
+    """
+    import eq
+
+    plist = eq.preset_list()
+    check("预设数量正确", len(plist) == 5, str(len(plist)))
+
+    # 1. 每条都有 curve
+    for p in plist:
+        check("%s 有 curve 字段" % p["key"], "curve" in p, "")
+        check("%s curve 是列表" % p["key"], isinstance(p["curve"], list), "")
+
+    # 2. 按频率升序
+    for p in plist:
+        freqs = [pt[0] for pt in p["curve"]]
+        check("%s 曲线按频率升序" % p["key"], freqs == sorted(freqs),
+              "%s" % freqs)
+
+    # 3. flat 是空
+    flat = [p for p in plist if p["key"] == "flat"][0]
+    check("flat 是空曲线", flat["curve"] == [], str(flat["curve"]))
+
+    # 4. 非 flat 的曲线点数与 bands 一致
+    for p in plist:
+        if p["key"] == "flat":
+            continue
+        check("%s 曲线点数 == bands" % p["key"],
+              len(p["curve"]) == p["bands"],
+              "curve=%d bands=%d" % (len(p["curve"]), p["bands"]))
+
+    # 5. build -> parse 往返一致（custom 预设依赖这条路）
+    for key in ("bass", "vocal", "bright", "loudness"):
+        filters = eq.PRESETS[key]["filters"]
+        block = eq.build_filters_block(filters)
+        back = eq.parse_conf_filters(block)
+        check("%s 反向解析条数一致" % key,
+              len(back) == len(filters),
+              "%d vs %d" % (len(back), len(filters)))
+        want = eq.curve_of(filters)
+        got = eq.curve_of(back)
+        check("%s 往返曲线一致" % key, got == want, "%s vs %s" % (got, want))
+
+    # 6. 读不到文件时返回空列表而不是崩
+    check("读不存在的配置返回空",
+          eq.read_conf_curve("/nonexistent/x.conf") == [], "")
+
+    # 7. curve_of 能容忍脏数据
+    check("curve_of 跳过非法条目",
+          eq.curve_of([("bq_peaking", 100.0, 3.0, 1.0), "bad", None]) ==
+          [[100.0, 3.0]], str(eq.curve_of([("bq_peaking", 100.0, 3.0, 1.0), "bad", None])))
+
+
 if __name__ == "__main__":
     for fn in (test_parse_kv, test_mac, test_devices, test_info, test_volume,
                test_sink, test_adapter_flags, test_edge, test_wp_config,
@@ -2115,7 +2181,8 @@ if __name__ == "__main__":
                test_inhibit_error_translation,
                test_panel_guard,
                test_dim_timeout_uses_audio, test_dim_timeout_not_dimmed,
-               test_avrcp_duration_is_microseconds, test_media_transport_codec):
+               test_avrcp_duration_is_microseconds, test_media_transport_codec,
+               test_eq_curve_data):
         fn()
     print()
     if FAILED:
