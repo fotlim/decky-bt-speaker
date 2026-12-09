@@ -353,6 +353,15 @@ class StateCache:
             self._devices.clear()
             self._players.clear()
             self._transports.clear()
+            # ⚠️ v3.9.0 真机后修正：播种的 transport 属性也要清。
+            #
+            # 漏掉它会造成一种新形态的「脏缓存」：
+            # `_invalidate_signal_cache()` 在断开设备 / 重启 agent
+            # 后调 `clear()`，但 `_seeded_transports` 里还留着上一次
+            # 协商的 codec。于是 `transport_for()` 仍返回旧的
+            # codec，`_read_codec()` 快路径会拿它当真 ——
+            # 表现是「明明断了 / 换了编码器，界面还显示旧的」。
+            self._seeded_transports.clear()
             self._alive = False
             self._events = 0
 

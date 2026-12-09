@@ -2243,6 +2243,73 @@ def test_transport_attributes_are_seeded():
           "_read_transport()" in code, "")
 
 
+def test_clear_also_clears_seeded_values():
+    """v3.9.0：`clear()` 必须把播种值也清掉，否则是「脏缓存」的新形态。
+
+    ## 这个缺陷怎么来的
+
+    加入 `seed_device()` / `seed_transport()` 之后，`clear()` 里
+    只清了 `_devices` / `_transports` 等**信号写入**的容器，漏了
+    `_seeded_transports`（播种的 transport 属性）。
+
+    后果是一种新的脏缓存：`_invalidate_signal_cache()` 在
+    「断开设备 / 重启 agent / 睡眠唤醒」后调 `clear()`，但
+    `_seeded_transports` 里还留着上一次协商的 codec。于是
+    `transport_for()` 仍返回旧 codec，`_read_codec()` 的快路径
+    会把它当真 —— 表现是「明明断了 / 换了编码器，界面还显示旧的」。
+
+    这正是 `_invalidate_signal_cache()` 的注释想防的事
+    （「状态不确定时用权威来源，而不是用脏缓存」），
+    但新增的容器没被纳入清理范围。
+
+    ## 教训
+
+    给一个类加新的状态容器时，**必须同时检查所有「清空 / 重置 /
+    序列化」的地方**有没有遗漏它。这类遗漏不会报错，只会让
+    「清空」变成「清空一半」。
+    """
+    print("clear() 与播种值")
+
+    import btcache
+
+    c = btcache.StateCache()
+    c.seed_device("14:F6:D8:33:D4:42", connected=True, name="Phone")
+    c.seed_transport("14:F6:D8:33:D4:42", codec=2, state="active")
+    # 再叠一条真实信号，验证「播种 + 信号」都被清
+    btcache.route_signal(c, "/org/bluez/hci0/dev_14_F6_D8_33_D4_42/sep55/fd0",
+                         btcache.IFACE_PROPS, "PropertiesChanged",
+                         ["org.bluez.MediaTransport1", {"Volume": 80}, []])
+    before = c.transport_for("14:F6:D8:33:D4:42")
+    check("clear 前能看到播种 + 信号的合并结果",
+          before.get("codec") == 2 and before.get("volume") == 80, str(before))
+    check("clear 前 connected_macs 有设备",
+          c.connected_macs() == ["14:F6:D8:33:D4:42"], str(c.connected_macs()))
+
+    c.clear()
+
+    check("clear 后 transport_for 为空",
+          c.transport_for("14:F6:D8:33:D4:42") == {},
+          "残留 %s" % c.transport_for("14:F6:D8:33:D4:42"))
+    check("clear 后 connected_macs 为空",
+          c.connected_macs() == [], str(c.connected_macs()))
+    check("clear 后 available 为 False", c.available() is False, "")
+    check("clear 后 events 归零", c.stats()["events"] == 0, str(c.stats()))
+
+    # 清空后重新播种应该正常（不能因为清空把结构弄坏）
+    c.seed_transport("14:F6:D8:33:D4:42", codec=0)
+    check("clear 后能重新播种（codec=0 也有效）",
+          c.transport_for("14:F6:D8:33:D4:42").get("codec") == 0, "")
+
+    # 源码层面：clear() 里必须提到 _seeded_transports
+    src = io.open("btcache.py", encoding="utf-8").read()
+    i = src.find("def clear(self):")
+    j = src.find("\ndef ", i + 10)
+    body = src[i:j if j > 0 else len(src)]
+    check("clear() 里清了 _seeded_transports",
+          "_seeded_transports.clear()" in body,
+          "新增的状态容器必须在 clear() 里清掉")
+
+
 def main():
     if not install_decky_stub():
         print("缺少 _decky_stub.py，无法导入 main")
@@ -2276,6 +2343,7 @@ def main():
                test_real_transport_paths,
                test_signal_cache_is_seeded_on_startup,
                test_transport_attributes_are_seeded,
+               test_clear_also_clears_seeded_values,
                test_match_rules_have_no_path_namespace):
         fn()
     print()
