@@ -326,8 +326,8 @@ _REASON_MAP = {
 | `main.py` | 1195 | Plugin 类：生命周期、状态聚合、内部方法 |
 | `rpc_mixins.py` | 985 | 48 个 RPC，按领域分 5 个 mixin |
 | `rpcbase.py` | 85 | `@_safe` 装饰器 + 错误包装（避免循环导入）|
-| `btcache.py` | 285 | BlueZ 信号驱动的状态快照（纯解析，可离线测）|
-| `btsignal.py` | 330 | 系统总线订阅线程（需真机验证）|
+| `btcache.py` | 290 | BlueZ 信号驱动的状态快照（纯解析，可离线测）|
+| `btsignal.py` | 340 | 系统总线订阅线程（需真机验证）|
 | `transport.py` | 130 | MediaTransport1 读取（编码器/链路状态）|
 | `bterr.py` | 75 | BlueZ 错误码 → i18n key |
 | `bt.py` | 1151 | BlueZ 封装（bluetoothctl + busctl） |
@@ -465,7 +465,8 @@ feat!: drop the full page and put everything in the QAM panel (v3.8.3)
 |---|---|---|
 | `tests_offline.py` | 1755 | 离线逻辑（解析、格式化、状态机） |
 | `tests_perf.py` | 811 | 结构回归（防功能丢失、防性能退化） |
-| `tests_dbus.py` | 439 | D-Bus 线格式（字节级） |
+| `tests_dbus.py` | 620 | D-Bus 线格式（字节级，141 项检查）|
+| `tests_fakebus.py` | 330 | 按规范造 D-Bus 消息字节（测试辅助，不进包）|
 | `tests_rpc.py` | 319 | RPC 冒烟 |
 | `tests_store.py` | 226 | 商店合规（plugin.json、文件名 ASCII 等） |
 | `tests_i18n.py` | 191 | 中英 key 对齐 + 无硬编码中文 |
@@ -698,6 +699,46 @@ systemd-run --user --collect --unit=<name> <command>
 做息屏计时测量时，**不能有任何注入的活动**（包括 SSH 命令），否则测不准。
 
 ---
+
+### 8.6 手写 D-Bus 解析器的坑（v3.9.0）
+
+这个项目不依赖 `dbus-python`（Decky 的 Python 是冻结的），
+所以 `dbusmini.py` 和 `btsignal.py` 的解析器全是手写的。
+手写解析器最容易在**对齐**上出错，而且错得很安静。
+
+#### 坑 20：`b`（boolean）是 4 字节，不是 1 字节
+
+D-Bus 规范里 `b` 在**线上是 4 字节 uint32**（0 或 1），不是 1 字节。
+
+`Writer.value` 原来把 `b` 和 `y`（byte，真 1 字节）归成一类，
+写出来的是 1 字节。接收方按 4 字节对齐去读就会错位 ——
+实测 `True` 解出来变成 `False`。
+
+**为什么一直没暴露**：从没往 `Writer.value` 传过 `b`。
+信号订阅要用它，bug 才显形。
+
+#### 坑 21：`Message` 只解析了「回复需要的字段」
+
+`dbusmini.Message` 原来只有 `type` / `serial` / `reply_serial` /
+`signature` / `error_name` / `body` —— **没有 `path` / `interface` /
+`member`**。
+
+原因：它当初是为「发调用等回复」写的，回复只需要对上 serial，
+其余头字段解析出来就扔了。
+
+但**信号必须靠 `member` 分派**（`PropertiesChanged` /
+`InterfacesAdded` / `InterfacesRemoved` 处理方式完全不同），
+靠 `path` 才知道是哪个设备的。
+
+**后果**：订阅代码写好了，但收到的每一条信号都会被**静默丢弃** ——
+不报错、不打日志，只是「什么都不发生」。真机上看起来是「订阅没生效」，
+实际原因是解析器把字段扔了。
+
+> **两个坑都是被「写测试」这个动作发现的**，不是被使用发现的。
+> 这类「静默失效」的缺陷靠读代码很难发现 —— 代码看起来完全合理。
+> 所以：**手写线格式解析器必须有「造真实字节走一遍」的测试**，
+> 而且要断言每个字段都解出来了，不能只断言「没抛异常」。
+
 
 ## 9. 已知问题
 
