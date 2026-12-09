@@ -348,21 +348,64 @@ sudo systemctl restart plugin_loader
 
 ## 结果记录模板
 
-验完把这张表填好发我：
+### v3.9.0 真机验证结果（2026-12-09，SteamOS holo，AAC 编码）
 
-| 项 | 结果 | 备注 |
+真机环境：`192.168.137.238`（Windows 移动热点 `LIBERTYLIN`），
+手机 `14:F6:D8:33:D4:42` 已连接，AVDTP 协商出 **AAC**（`Codec = y 2`）。
+
+| 组 | 项 | 结果 | 实测值 |
+|---|---|---|---|
+| B | 启动无 Traceback | ✅ | 日志无 Traceback |
+| B | 信号订阅启动 | ✅ | `active (3 rules)` |
+| C1 | `status.codec` 不为空 | ✅ | `MPEG-2,4 AAC` |
+| C3 | 传输状态 | ✅ | `state=idle`（未播放）/ `active`（播放中）|
+| C4 | 音源音量 | ✅ | `volume_pct=100`（真机 `Volume = q 127`）|
+| D | `status()` 开销 | ✅ | 5 次平均 **52 ms** |
+| — | 信号订阅真能收到信号 | ✅ | `events` 0 → 4 增长，`adapter.alias` 正确写入 |
+| H1 | 息屏前状态 | ✅ | `dimmed=False` |
+| H2 | `dim_screen()` | ✅ | `panel_off=true, actual=0, saved=11069, method=gamescope` |
+| H3 | 外部验证关屏 | ✅ | `/sys/class/drm/*/dpms = Off` |
+| H4 | `undim_screen()` | ✅ | `dimmed=False`，完整恢复 |
+| H5 | 抑制锁 | ✅ | `cookie=7, mechanism=steam` |
+
+### 真机暴露并修掉的 6 个缺陷
+
+这一轮真机验证的价值远超预期 —— 有 6 个缺陷是**所有离线测试都通过**
+的情况下存在的：
+
+| # | 缺陷 | 离线测试为什么没抓到 |
 |---|---|---|
-| B1 无导入错误 | ☐ 通过 ☐ 失败 | |
-| B2 信号订阅 | ☐ started ☐ 降级 | |
-| B3 未放弃 | ☐ 通过 ☐ 失败 | |
-| B4 48 RPC | ☐ 通过 ☐ 失败 | |
-| C1 编码器显示 | ☐ 通过 ☐ 空白 | |
-| D1 零轮询 | ☐ 通过 ☐ 失败 | |
-| E1 操作反馈 | ☐ 通过 ☐ 滞后 | |
-| F1-F6 UI | ☐ 全通过 | |
-| G 一键修复 | ☐ 通过 | |
-| H 息屏放锁 | ☐ 通过 | |
-| I 睡眠唤醒 | ☐ 通过 | |
-| J 性能 | CPU __% / fork __ | |
+| 1 | `path_namespace` 滤掉全部信号 | 测试反而**强制要求**这个写法 |
+| 2 | 超时打断 recv 导致消息流错位 | 假总线没有「分片 + 超时」场景 |
+| 3 | 缓存从空开始，不知道已连设备 | 测试总是先手动灌设备再测 |
+| 4 | 信号只带变化的属性，缺 `codec` | 夹具里的信号总是带全部属性 |
+| 5 | `mac_from_path` 不认 `sep55` 子路径 | 手写夹具用的是 `/fd0` 无子目录 |
+| 6 | 卸载不还原 `DiscoverableTimeout` | 测试没验「卸载后的系统状态」|
 
-**任何一项失败，把对应的日志片段贴给我。**
+### 尚未验证（需要 Deck 在线）
+
+| 组 | 项 | 需要什么 |
+|---|---|---|
+| C5 | 音量随手机变化 | 手机操作 + SSH |
+| E | 操作反馈（8 个音量按钮后立即刷新）| 看屏幕 |
+| F | UI 检查（4 个 Tab、主视觉卡、EQ 曲线）| 看屏幕 |
+| G | 错误一键修复 | 需要造一个错误 |
+| I | 睡眠唤醒（合盖再开盖）| 物理合盖 |
+| — | 卸载还原 `DiscoverableTimeout` | 卸载后读 `busctl get-property` |
+
+### 已经确认的基线数据（供后续对比）
+
+```bash
+# transport 路径（注意 sep55 段！）
+/org/bluez/hci0/dev_14_F6_D8_33_D4_42/sep55/fd0
+
+# 属性签名（Delay 是 q 不是 u）
+Codec  = y 2          # 2 = MPEG-2,4 AAC
+State  = s "idle"
+Volume = q 127        # 0-127，不是 0-100
+Delay  = q 1230       # ⚠️ 16 位
+
+# 适配器
+DiscoverableTimeout = u 0    # 插件改成永久可发现，卸载必须还原
+```
+
