@@ -1480,13 +1480,25 @@ class Plugin(
         拿到编码器），只是性能收益一点没兑现 —— 这是最容易被忽略的
         失败模式：没有报错，只是优化没生效。
 
-        ## 只播种 MAC，不播种属性
+        ## 播种两样：MAC + transport 属性（不播音量）
 
-        `bluetoothctl devices Connected` 一次 fork 就能拿到已连接的
-        MAC 列表。属性（编码器、音量、曲目）仍然等信号来填 ——
-        那才是信号的强项，而且它们变化频繁。
+        一开始只播了 MAC，真机验证发现**不够**：
 
-        这样启动成本从「每条读取路径 fork 好几次」降到「启动时 1 次」。
+            events=4, transports=1, 但 _read_codec() source=None
+
+        因为信号只带**变化的那一个属性**。改音量后缓存里只有
+        `{"volume": 70}`，没有 `codec` —— 零 fork 快路径要求
+        `codec is not None`，于是又退回 CLI。
+
+        所以播三样中的两样：
+
+        | 播什么 | 怎么来 | 为什么 |
+        |---|---|---|
+        | MAC 列表 | 1 次 `bluetoothctl devices Connected` | 信号不会重发「已连接」 |
+        | codec / state | 1 次 `_read_transport()` | 信号只带变化的那个属性 |
+        | ~~volume~~ | **不播** | 音量用户最常变，信号必定带来；播了反而容易陈旧 |
+
+        启动成本：**2 次 fork**（原本每条读取路径都要 fork 好几次）。
 
         ## 失败不影响功能
 
