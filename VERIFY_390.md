@@ -126,7 +126,31 @@ tail -n +$START $LOG | head -40
 |---|---|---|
 | C1 | 顶部胶囊显示编码器 | `SBC · 平衡` 或 `AAC · 低延迟` —— **不能是空白** |
 | C2 | 日志无 transport 错误 | `tail -n +$START $LOG \| grep -i "MediaTransport1"` → 空 |
-| C3 | `State` 是 active | 有音频时 `grep "transport" $LOG` 应显示 `active` |
+| C3 | 显示传输状态 | 有音频时是**绿色**「传流中」；暂停后变「空闲」 |
+| C4 | 显示音源音量 | `音源音量 50%` 之类，且**和手机音量条一致** |
+| C5 | 音量随手机变化 | 在手机上滑音量，Deck 上这个百分比跟着变（≤8 秒）|
+
+> ⚠️ **C4 / C5 是这一轮新增的，必须验。**
+>
+> 上一版 `_decode_one()` 把 16 位的 `q` 当 32 位读，而 `Volume` 正是
+> `q`。用真实信号字节流实测：`Volume=64` 解成 `5`，后面的 `Delay`
+> 直接丢失。也就是说**只要 C4 显示的数字不对，就说明这个 bug 还在**。
+>
+> 判断标准很硬：手机音量 50% → Deck 应显示 50% 左右（AVRCP 是
+> 0-127 量化，允许 ±4% 误差）。如果显示 5% 或 0%，就是没修好。
+
+**如果 C3 显示「传流中」但 C4 没有音量**：说明 `Volume` 属性没进缓存，
+查一下是不是这条信号里根本没带 `Volume`：
+
+```bash
+P=$(busctl --system tree org.bluez | grep -oE '/org/bluez/hci0/dev_[0-9A-F_]+/fd[0-9]+' | head -1)
+busctl --system get-property org.bluez "$P" org.bluez.MediaTransport1 Volume
+# 预期：q 64  （注意是 q，16 位；0-127）
+```
+
+**如果 C4 的数字明显偏小（比如手机 50% 显示 5%）**：就是 16 位被当
+32 位读的老 bug 又回来了，检查 `btsignal._decode_one()` 里 `q` 走的是
+不是 `reader.u16()`。
 
 **如果 C1 仍然空白**，按顺序排查：
 
