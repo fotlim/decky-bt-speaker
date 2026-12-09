@@ -63,6 +63,13 @@ INCLUDE_FILES = [
     "dist/index.js",
     "README.md",
     "CHANGELOG.md",
+    # v3.9.0：把验证手册和审查清单一起带上。
+    #
+    # 理由：这两个文件是**给装机的人看的** —— 用户遇到问题时，
+    # 手册里有具体的排查命令，清单里说明了改了什么、哪些还没验证。
+    # 不带上它们，用户在 Deck 上只能看到一堆 .py 文件。
+    "VERIFY_390.md",
+    "REVIEW_390.md",
     "LICENSE",
 ]
 INCLUDE_DIRS: list[str] = []
