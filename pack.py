@@ -112,7 +112,8 @@ def main():
     #    测试和测试辅助（如 tests_fakebus.py）都不该进。
     skip = {"pack.py", "tests_offline.py", "tests_i18n.py", "tests_bundle.py",
             "tests_api.py", "tests_rpc.py", "tests_perf.py", "tests_store.py",
-            "tests_dbus.py", "tests_fakebus.py", "_decky_stub.py"}
+            "tests_dbus.py", "tests_fakebus.py", "tests_boot.py",
+            "_decky_stub.py"}
     missing_modules = []
     for fn in os.listdir(ROOT):
         if fn.endswith(".py") and fn not in skip and fn not in packaged:

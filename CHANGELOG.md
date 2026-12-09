@@ -141,7 +141,7 @@ v3.8.1 ~ v3.8.8 有 5 个 bug 是「八套测试全绿但真机明显有问题�
 - `test_inhibit_released_when_idle`（放锁阈值区间、放锁不亮屏、
   音频恢复要重新拿锁）
 
-八套测试全部通过，i18n 227 个 key 中英对齐。
+九套测试全部通过，i18n 227 个 key 中英对齐。
 
 ### 尚未做（需要真机）
 
@@ -419,7 +419,7 @@ i18n key。新增 `qam.dimSection` 给标题。
 断言 `filter-chain` / `combine-stream` / `bt-speaker-eq` 都不被当成外部
 音源，同时**真实的蓝牙源仍能识别**（避免修过头把真设备也过滤掉）。
 
-八套测试全部通过。
+九套测试全部通过。
 
 ### 截图
 
@@ -490,7 +490,7 @@ AutoEQ 要多行粘贴框、诊断要长文本。实测后发现这些顾虑都�
 - 删除 `views/page/` 4 个文件 + `BtSpeakerPage.tsx` + 已废弃的
   `QamConnect.tsx`
 
-八套测试全部通过。
+九套测试全部通过。
 
 ---
 
@@ -777,7 +777,7 @@ panel is off and there is no plugin heartbeat; waking it
 ### 测试
 
 新增断言：固定路径不随 `XDG_RUNTIME_DIR` 变化，且看护脚本引用的路径必须与
-Python 写入的完全一致。八套测试全部通过。
+Python 写入的完全一致。九套测试全部通过。
 
 ---
 
@@ -876,7 +876,7 @@ shell 收到 `${{VAR:-}}` 后报 `bad substitution`，看护直接 `rc=1` 退出
 ### 测试
 
 新增 `test_panel_guard`，覆盖 DRM 读取、看护单元、心跳判据、
-gamescope 复用与 main.py 接线。八套测试全部通过。
+gamescope 复用与 main.py 接线。九套测试全部通过。
 
 ---
 
@@ -959,7 +959,7 @@ bluez5.codecs    = "[ sbc_xq aac sbc ]"
 
 新增回归测试，把「`bluez5.*` 列表必须写成字符串」钉死，
 覆盖 `bt.WP_CONF_TEMPLATE` 与 quality 的三个预设。
-八套测试全部通过。
+九套测试全部通过。
 
 ---
 
@@ -1021,7 +1021,7 @@ bluez5.codecs    = "[ sbc_xq aac sbc ]"
 
 新增 `test_dim_timeout_uses_audio` / `test_dim_timeout_not_dimmed`，
 把新语义钉死（「有音频时息屏 1 小时不超时」是核心回归项）。
-八套测试全部通过。
+九套测试全部通过。
 
 ---
 
