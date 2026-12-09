@@ -1429,12 +1429,62 @@ class Plugin(
         现在用 `_gain_session`（当前音源节点 id）标记会话：节点变了就
         重置两个标记，语义才和注释一致。
         """
+        # ⚠️⚠️ v3.9.5 真机缺陷：自动增益每 2 秒无限重试
+        # ------------------------------------------------------------------
+        # 用户报：「现在会偶尔出现音量突然加大又变回原样」。
+        #
+        # 真机日志（决定性证据）：
+        #
+        #     Auto-gain failed: set node 93 volume failed: Node 93 does not support volume
+        #     ...连续 154 条，每 2 秒一次
+        #
+        #     External source volume jumped: 1.00 -> 0.00
+        #     External source volume jumped: 0.00 -> 1.00
+        #     ...来回跳
+        #
+        # ## 三个独立缺陷叠加
+        #
+        # 1. **失败时不标记「已尝试」**（核心）
+        #
+        #    只有成功路径置 `_auto_gain_done = True`。
+        #    异常路径只 `_log()`，标记不变 ——
+        #    于是下一次 `status()`（每 2 秒）又试一次，永远停不下来。
+        #    「每会话只补一次」的保护在**失败时完全不生效**。
+        #
+        # 2. **会话标识用了易变的节点 id**
+        #
+        #    `source_id` 是 PipeWire 节点 id。A2DP 流重建时（每次
+        #    切音质 / 重连）id 会变，于是 `_gain_session` 变化 →
+        #    重置标记 → 又补一次。用户看到就是「偶尔又变大」。
+        #
+        # 3. **拉满到 100% 本身就是强干预**
+        #
+        #    用户把音量调到 33%，插件觉得「太轻」拉到 100%，
+        #    然后用户又调回 33% —— 来回一次就是「突然变大又变回原样」。
+        #
+        # ## 修正
+        #
+        # 1. 无论成功还是失败，**都标记「已尝试」** —— 一个会话内只尝试一次
+        # 2. 会话标识改用**设备 MAC**（稳定），不用易变的节点 id
+        # 3. 失败后本次会话不再重试，避免日志刷屏与反复干预
+        # """
         if not self.settings.get("auto_gain", False):
             return
 
-        # 音源会话切换（换设备 / 重新推流）-> 重置会话内的一次性标记
-        if source_id != self._gain_session:
-            self._gain_session = source_id
+        # ⚠️ 会话标识用 MAC（稳定），而不是节点 id（A2DP 重建时会变）
+        session_key = None
+        try:
+            if self.signal_cache is not None:
+                macs = self.signal_cache.connected_macs()
+                session_key = macs[0] if macs else None
+        except Exception:  # noqa: BLE001
+            session_key = None
+        if session_key is None:
+            session_key = "node:%s" % source_id
+
+        # 音源会话切换（换设备）-> 重置会话内的一次性标记
+        if session_key != self._gain_session:
+            self._gain_session = session_key
             self._auto_gain_done = False
             self._last_manual_volume = 0.0
 
@@ -1442,7 +1492,7 @@ class Plugin(
         if self._last_manual_volume > 0:
             return
 
-        # 本次会话已经补过一次 -> 不再重复
+        # 本次会话已经尝试过（无论成功还是失败）-> 不再重复
         if self._auto_gain_done:
             return
 
@@ -1453,12 +1503,15 @@ class Plugin(
             self._auto_gain_done = True
             return
 
+        # ⚠️ 关键修正：**先置标记再执行**。
+        # 失败也不重试 —— 不能让一个做不到的操作每 2 秒重试一次。
+        self._auto_gain_done = True
         try:
             await self.wp.set_volume_of(source_id, 1.0)
-            self._auto_gain_done = True
             self._log("Auto-gain (one-shot): external source %.0f%% -> 100%%" % (current_volume * 100))
         except Exception as e:  # noqa: BLE001
-            self._log("Auto-gain failed: %s" % e)
+            # 不重试：节点不支持音量是设备属性，重试不会变好
+            self._log("Auto-gain skipped (will not retry this session): %s" % e)
 
     # ------------------------------------------------------------------
     # RPC：音频焦点

@@ -482,6 +482,8 @@ def test_wireplumber_restart_rebuilds_a2dp():
 
 
 def test_wireplumber_config_self_heals():
+    print()
+    test_gamescope_dim_also_cuts_backlight()
     """v3.9.1 真机缺陷：配置模板改了，旧文件永远不更新。
 
     ## 用户报的现象
@@ -624,6 +626,82 @@ def main():
         sys.exit(1)
     print("电源与卸载测试全部通过 ✅  （%d 项检查）" % CHECKS[0])
 
+
+def test_gamescope_dim_also_cuts_backlight():
+    """v3.9.6 真机缺陷：DPMS 关了但背光亮着。
+
+    ## 用户报的现象
+
+    「之前连接蓝牙息屏好像是不会有背光的吧，
+    怎么现在这个版本又出现背光了」
+
+    ## 真机实测（逐字段对比）
+
+        BEFORE: dpms=On   enabled=enabled   brightness=11069  bl_power=0
+        AFTER : dpms=Off  enabled=disabled  brightness=11069  bl_power=0
+                                            ^^^^^^^^^^^^^^^^ 一点没动
+
+    `display_sleep` 只把 DPMS 关掉（不再接收帧），
+    但**面板背光仍在供电**。对 LCD 来说，背光才是主要耗电源，
+    也是「屏幕看起来还亮」的直接原因。
+
+    ## 根因
+
+    旧代码在 gamescope 成功路径上**直接 return，从来不写背光**，
+    却报 `"backlight_off": True` —— **谎报**，让下游和用户都无法区分。
+
+    ## 修正
+
+    DPMS 关之后，**继续把背光也关掉**，并报告真实测得值。
+
+    ## 为什么值得记
+
+    这是一个「两个机制都存在，只跑了一个却声称都跑了」的缺陷。
+    旧测试只断言 `ok=True`，不断言 `backlight_off` 是否**真的**。
+    """
+    print("\\nGamescope 息屏必须同时关背光")
+
+    src = io.open("screen.py", encoding="utf-8").read()
+
+    # 定位 gamescope 成功分支
+    i = src.find('if panel.get("ok"):')
+    check("有 gamescope 成功分支", i > 0, "")
+    if i < 0:
+        return
+    j = src.find("async def restore", i)
+    body = src[i:j if j > 0 else len(src)]
+
+    # ---- 1. 该分支必须写背光 ----
+    check("gamescope 分支调用了 write_bl_power",
+          "write_bl_power(False" in body,
+          "不调就是只关 DPMS，背光仍亮")
+    check("gamescope 分支调用了 write_brightness",
+          "write_brightness(0" in body,
+          "bl_power 不可用时的降级路径")
+
+    # ---- 2. backlight_off 必须是真实测得值，不能写死 True ----
+    check("backlight_off 不是写死的 True",
+          '"backlight_off": True,' not in body,
+          "写死 True 就是谎报 —— 实际背光没动")
+    check("backlight_off 用了实测变量",
+          '"backlight_off": bl_off' in body, body[:200])
+
+    # ---- 3. actual 必须不是写死的 0 ----
+    check("actual 不是写死的 0",
+          '"actual": 0,' not in body,
+          "写死 0 也是谎报")
+
+    # ---- 4. 日志里要有背光前后值（便于真机对比）----
+    check("日志记录了背光前后值",
+          "backlight %s -> %s" in body,
+          "没有就无法从日志判断背光真死没死")
+
+    # ---- 5. restore 必须把背光写回去 ----
+    k = src.find("async def restore")
+    rbody = src[k:] if k > 0 else ""
+    check("restore 把背光写回原值",
+          "write_brightness(target" in rbody,
+          "不写回去就是永久黑屏")
 
 if __name__ == "__main__":
     main()

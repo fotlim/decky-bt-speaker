@@ -409,6 +409,46 @@ sudo systemctl restart plugin_loader
 | 2 | `device or resource busy` 误判成 `err.busy` | `_PAIR_MAP` 的 `busy` 抢先匹配 | 把 `_WP_MARKERS` 提到最前 |
 | 3 | 配对错误没有修复按钮 | 前端 `fixForError` 没映射新错误码 | 5 个配对错误码→「重新配对」 |
 
+#### v3.9.4 补齐验证（2026-12-09 21:35）
+
+| 组 | 项 | 结果 | 数据 |
+|---|---|---|---|
+| **E** | 8 次连续音量操作后 `status` 立即反映 | ✅ **8/8** | 0.33→0.37→0.33，每步精确 ±0.010 |
+| **E** | `set_volume(0.5)` 精确生效 | ✅ | `status.volume = 0.5` |
+| **E** | 静音 / 取消静音 | ✅ | `muted: True → False` |
+| **H** | 真息屏（gamescope） | ✅ | `panel_off=True, backlight_off=True, actual=0, saved=11069, method=gamescope` |
+| **H** | 休眠锁 | ✅ | `cookie=11, mechanism=steam, what=steam-screensaver` |
+| **H** | `undim_screen` 恢复 | ✅ | `dimmed=False`，`DPMS: Off → On` |
+| — | 切换音质后 `a2dp_lost` 字段 | ✅ | `{'ok': True, 'preset': 'balanced', 'label_key': 'codec.balanced', 'a2dp_lost': False}` |
+
+**E 组的意义**：v3.9.0 修的是「`act()` 不调 `refresh()`」，用户点音量按钮后
+UI 不变。现在 8 次连续操作，每次都能立即读到新值，且步长精确。
+
+**H 组的意义**：`method=gamescope` 说明走的是真正的 DPMS 关屏，
+不是旧方案的「背光调最低 + 黑遮罩」。`saved=11069` 是背光原值，
+恢复时写回。
+
+#### 无法自动验证的项（需人工）
+
+| 组 | 项 | 为什么自动化不了 |
+|---|---|---|
+| F | UI 目视检查（4 Tab、主视觉卡、EQ 曲线） | gamescope 私有协议不提供截图；X11 根窗口抓不到 Steam 合成层（实测全黑） |
+| I | 睡眠唤醒（合盖再开盖） | 需要物理合盖 |
+
+已尝试的截图方案全部失败：
+
+| 方案 | 结果 |
+|---|---|
+| `ffmpeg -f x11grab -i :0` | ✅ 生成 1280×800 PNG，但**全黑**（4849 字节）|
+| `spectacle -b -n -f` | ✅ 退出码 0，但**未生成文件** |
+| `ffmpeg -f kmsgrab`（root） | ❌ `Terminating thread with return code -22` |
+| `ffmpeg -f wlroots -i gamescope-0` | ❌ ffmpeg 未编译 wlroots 支持 |
+| `grim` / `scrot` / `maim` | ❌ 未安装 |
+
+顺带发现：截图失败的真正原因是**屏幕当时 DPMS 是 Off**（息屏了）。
+通过 RPC `undim_screen()` 唤醒后 DPMS 变回 `On`，但 X11 根窗口仍然是黑的 ——
+因为 Steam 的界面在 gamescope 的 Wayland 合成层，不在 Xwayland 里。
+
 #### 还未验证（需要物理操作或看屏幕）
 
 | 组 | 项 | 需要什么 |

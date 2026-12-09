@@ -314,6 +314,12 @@ def test_auto_gain_session_reset():
     p._auto_gain_done = False
     p._gain_session = None
     p.wp = type("W", (), {"set_volume_of": staticmethod(lambda *a: _noop())})()
+    # ⚠️ v3.9.5：`_apply_auto_gain` 会从 `signal_cache.connected_macs()` 取设备 MAC
+    # 作为会话标识。测试环境没有真 cache，需要注入一个假的。
+    _mac = {"v": "AA:BB:CC:DD:EE:FF"}
+    p.signal_cache = type("C", (), {
+        "connected_macs": staticmethod(lambda: [_mac["v"]]),
+    })()
 
     async def go():
         # 第一个音源：偏轻 -> 补一次
@@ -323,18 +329,104 @@ def test_auto_gain_session_reset():
         await p._apply_auto_gain(11, 0.5)
         same_session = p._gain_session
         # 换音源（节点 id 变了）：标记必须重置
+        # 换设备：MAC 变了
+        _mac["v"] = "11:22:33:44:55:66"
         await p._apply_auto_gain(12, 0.5)
         return first, same_session, p._gain_session
 
     first, same_session, new_session = asyncio.run(go())
     check("首次遇到偏轻音源会补一次", first is True)
-    check("同一音源会话标识不变", same_session == 11, "得到 %r" % (same_session,))
-    check("换音源后会话标识更新（标记随之重置）", new_session == 12,
+    # ⚠️ v3.9.5：会话标识从「节点 id」改成「设备 MAC」。
+    #
+    # 真机缺陷：节点 id 在 A2DP 流重建时会变（每次切音质 / 重连），
+    # 导致 `_gain_session` 变化 → 重置标记 → 又补一次增益。
+    # 用户看到就是「音量突然加大又变回原样」。
+    #
+    # MAC 是稳定的：同一台设备无论重建多少次 A2DP 流，MAC 不变。
+    check("同一设备会话标识不变（用 MAC 而非易变的节点 id）",
+          same_session is not None and not str(same_session).startswith("node:"),
+          "得到 %r" % (same_session,))
+    check("换设备后会话标识更新（标记随之重置）",
+          new_session != same_session,
           "得到 %r" % (new_session,))
 
 
 async def _noop():
     return True
+
+
+def test_auto_gain_does_not_retry_forever():
+    """v3.9.5 真机缺陷：增益失败后每 2 秒无限重试。
+
+    ## 用户报的现象
+
+    「现在会偶尔出现音量突然加大又变回原样」
+
+    ## 真机日志（决定性证据）
+
+        Auto-gain failed: set node 93 volume failed: Node 93 does not support volume
+        Auto-gain failed: set node 93 volume failed: Node 93 does not support volume
+        ...  连续 154 条，每 2 秒一次
+
+        External source volume jumped: 1.00 -> 0.00
+        External source volume jumped: 0.00 -> 1.00
+        ...来回跳
+
+    ## 根因
+
+    只有**成功**路径置 `_auto_gain_done = True`：
+
+        try:
+            await self.wp.set_volume_of(source_id, 1.0)
+            self._auto_gain_done = True        # ← 只在这里
+            self._log(...)
+        except Exception as e:
+            self._log("Auto-gain failed: %s" % e)   # ← 标记不变
+
+    于是下一次 `status()`（每 2 秒）又试一次，永远停不下来。
+    「每会话只补一次」的保护在**失败时完全不生效**。
+
+    ## 修正
+
+    **先置标记再执行** —— 无论成功还是失败，一个会话内只尝试一次。
+
+    ## 为什么这个 bug 很难发现
+
+    它**不报错给用户**（异常被 except 吞掉），只在日志里刷。
+    而日志没人看。用户只感觉「音量偶尔自己变」。
+    """
+    print("\n[自动增益：失败不重试]")
+    import main as M
+
+    p = M.Plugin.__new__(M.Plugin)
+    p.settings = {"auto_gain": True}
+    p._log = lambda *a: None
+    p._last_manual_volume = 0.0
+    p._auto_gain_done = False
+    p._gain_session = None
+
+    calls = {"n": 0}
+
+    async def _fail(*a, **kw):
+        calls["n"] += 1
+        raise RuntimeError("Node 93 does not support volume")
+
+    p.wp = type("W", (), {"set_volume_of": staticmethod(_fail)})()
+    p.signal_cache = type("C", (), {
+        "connected_macs": staticmethod(lambda: ["AA:BB:CC:DD:EE:FF"]),
+    })()
+
+    async def go():
+        # 模拟 20 次 status()（真机上每 2 秒一次 = 40 秒）
+        for _ in range(20):
+            await p._apply_auto_gain(93, 0.5)
+        return calls["n"]
+
+    n = asyncio.run(go())
+    check("失败后不重试（20 次 status 只尝试 1 次）",
+          n == 1, "实际尝试了 %d 次（旧代码会是 20）" % n)
+    check("失败后仍标记为已尝试",
+          p._auto_gain_done is True, "实际 %r" % (p._auto_gain_done,))
 
 
 def test_inflight_dedup():
@@ -2727,6 +2819,7 @@ def main():
                test_multi_property_busctl, test_multi_property_fallback,
                test_run_cached_only_caches_success,
                test_cache_bounded, test_auto_gain_session_reset,
+        test_auto_gain_does_not_retry_forever,
                test_inflight_dedup, test_cache_failure_not_cached,
                test_keepalive_decoupled,
                test_a2dp_stale_state, test_unload_does_not_touch_system,

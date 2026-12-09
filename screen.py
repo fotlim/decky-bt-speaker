@@ -467,21 +467,59 @@ class Dimmer:
             self._bl_power_cut = False
             self._since = asyncio.get_event_loop().time()
             self._last_audio_at = self._since
-            self._log("Screen off: internal panel sleep requested via Gamescope "
-                      "(connector %s)" % (self._panel_connector or "unknown"))
+
+            # ⚠️⚠️ v3.9.6 真机缺陷：DPMS 关了但背光亮着
+            # ------------------------------------------------------------
+            # 用户报：「之前连接蓝牙息屏好像是不会有背光的吧，
+            # 怎么现在这个版本又出现背光了」。
+            #
+            # 真机实测（逐字段对比）：
+            #
+            #     BEFORE: dpms=On   enabled=enabled   brightness=11069  bl_power=0
+            #     AFTER : dpms=Off  enabled=disabled  brightness=11069  bl_power=0
+            #                                         ^^^^^^^^^^^^^^^^ 一点没动
+            #
+            # `display_sleep` 只把 DPMS 关掉（不再接收帧），
+            # 但**面板背光仍在供电**。对 LCD 来说，背光才是主要耗电源，
+            # 也是「屏幕看起来还亮」的直接原因。
+            #
+            # 旧代码在这条路径上**直接 return，从来不写背光**，
+            # 却报 `"backlight_off": True` —— 这是谎报，也让下游无法区分。
+            #
+            # 修正：DPMS 关之后，**继续把背光也关掉**，
+            # 并报告真实测得的值。
+            panel_error = ""
+            bl_off = False
+            actual_bl = cur
+            if dev and cur is not None:
+                power_cut, method = await write_bl_power(False, dev)
+                if power_cut:
+                    self._bl_power_cut = True
+                    bl_off = True
+                    actual_bl = 0
+                else:
+                    try:
+                        actual_bl = await write_brightness(0, dev)
+                        bl_off = (actual_bl == 0)
+                    except BtError as e:
+                        panel_error = str(e)
+
+            self._log("Screen off: panel sleep via Gamescope (connector %s); "
+                      "backlight %s -> %s (bl_power=%s)"
+                      % (self._panel_connector or "unknown", self._saved,
+                         actual_bl, "cut" if self._bl_power_cut else "not cut"))
             return {
                 "ok": True,
                 "panel_off": True,
-                "backlight_off": True,
-                "actual": 0,
+                "backlight_off": bl_off,
+                "actual": actual_bl,
                 "saved": self._saved,
                 "max": mx,
                 "method": "gamescope",
                 "connector": self._panel_connector,
                 "hint": "",
-                "reason": "",
+                "reason": panel_error,
             }
-
         # ---- 2. 降级：压亮度（不是真关屏） ---------------------------
         panel_error = panel.get("error", "")
         self._log("Gamescope panel sleep unavailable (%s); falling back to the "
