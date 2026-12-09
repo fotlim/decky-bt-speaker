@@ -1294,4 +1294,94 @@ class WpConfig:
                     % (tail[-1] if tail else "unknown error", uid)
                 )
         self._log("WirePlumber restarted")
-        return True
+        # ⚠️⚠️ v3.9.1 真机缺陷：重启 WirePlumber 会**摧毁 A2DP transport**
+        # ------------------------------------------------------------------
+        # 真机实测（2026-12-09）：
+        #
+        #     重启前：Bluetooth 已连=1  transport=1  蓝牙卡=1
+        #     重启后：Bluetooth 已连=1  transport=0  蓝牙卡=0
+        #
+        # 设备**仍显示已连接**，但 A2DP 流没了，
+        # `pactl` 里的蓝牙卡完全消失。用户看到的是
+        # 「音质切了，但没声音了，必须完全重新连接」。
+        #
+        # 更糟的是：这时候手机侧会缓存一个坏的连接状态，
+        # 重连报 `org.bluez.Error.Failed br-connection-create-socket`
+        # —— 这是**对端拒绝**，Deck 这边无法自救。
+        # （这也是「修复配对」也没用的原因：它清的是 Deck 侧缓存。）
+        #
+        # ## 修复思路
+        #
+        # 重启后立即检查「有没有设备之前是连着的」：
+        # 如果有，主动断开再连一次，让 BlueZ 重新协商 A2DP。
+        #
+        # 为什么是「断开再连」而不是只 connect：
+        # 此时设备在 BlueZ 看来仍是 Connected，connect 是 no-op，
+        # 必须先断开才能重新走一次 AVDTP 协商。
+        #
+        # 失败不阻断主流程（音质设置已经生效了），
+        # 但要在返回值里告诉上层「重建失败」，让用户知道要手动重连。
+        rebuilt = await self._rebuild_a2dp_after_restart()
+        return {"ok": True, "a2dp_rebuilt": rebuilt}
+
+    async def _rebuild_a2dp_after_restart(self):
+        """重启 WirePlumber 后重建 A2DP 链路。返回是否需要用户手动处理。
+
+        返回 `False` = 一切正常（没设备连着，或已重建成功）
+        返回 `True`  = 重建失败，需要用户在手机侧重新连接
+        """
+        try:
+            # 1. 看看现在还有哪些设备在 BlueZ 看来是已连接
+            macs = await self.connected_macs()
+            if not macs:
+                return False   # 本来就没设备，不需要重建
+            # 2. 看看 A2DP transport 还在不在
+            if await self._has_a2dp_transport():
+                return False   # transport 还在，不需要重建
+            # 3. transport 没了但设备还「已连接」-> 断开再连
+            for mac in macs:
+                self._log("A2DP transport lost after the WirePlumber restart; "
+                          "reconnecting %s" % mac)
+                try:
+                    await self.device_action(mac, "disconnect")
+                except Exception as e:  # noqa: BLE001
+                    self._log("Reconnect: disconnect %s failed: %s" % (mac, e))
+                await asyncio.sleep(1.5)
+                try:
+                    await self.device_action(mac, "connect")
+                except Exception as e:  # noqa: BLE001
+                    self._log("Reconnect: connect %s failed: %s" % (mac, e))
+                await asyncio.sleep(2.5)
+                if await self._has_a2dp_transport():
+                    self._log("A2DP transport rebuilt for %s" % mac)
+                    return False
+            self._log("A2DP rebuild failed; the user must reconnect from the phone")
+            return True
+        except Exception as e:  # noqa: BLE001
+            self._log("A2DP rebuild raised: %s" % e)
+            return True
+
+    async def _has_a2dp_transport(self):
+        """当前是否存在 MediaTransport 对象（即 A2DP 流是否存在）。"""
+        try:
+            rc, out = await run_cmd(["busctl", "--system", "tree", "org.bluez"], timeout=6.0)
+            if rc != 0:
+                return False
+            return "/fd" in (out or "")
+        except Exception:  # noqa: BLE001
+            return False
+
+    async def connected_macs(self):
+        """当前已连接设备的 MAC 列表（不含已配对未连）。"""
+        try:
+            rc, out = await run_cmd(["bluetoothctl", "devices", "Connected"], timeout=8.0)
+            if rc != 0:
+                return []
+            macs = []
+            for line in (out or "").splitlines():
+                parts = line.strip().split(None, 2)
+                if len(parts) >= 2 and parts[0] == "Device":
+                    macs.append(parts[1].strip().upper())
+            return macs
+        except Exception:  # noqa: BLE001
+            return []

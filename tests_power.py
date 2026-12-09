@@ -24,6 +24,7 @@
 """
 
 import asyncio
+import io
 import os
 import shutil
 import sys
@@ -386,6 +387,100 @@ def test_unload_restores_discoverable_timeout():
         check("还原失败不拖住卸载", False, "%s: %s" % (type(e).__name__, e))
 
 
+def test_wireplumber_restart_rebuilds_a2dp():
+    """v3.9.1 真机缺陷：重启 WirePlumber 会摧毁 A2DP transport。
+
+    ## 用户报的现象
+
+    「每次切换音质重启 pipewire 就会丢掉连接设备，必须完全重新连接才能
+    正常使用。修复配对也没能生效。」
+
+    ## 真机实测（2026-12-09）
+
+        重启前：Bluetooth 已连=1  transport=1  蓝牙卡=1
+        重启后：Bluetooth 已连=1  transport=0  蓝牙卡=0
+
+    设备**仍显示已连接**，但 A2DP 流没了，`pactl` 里的蓝牙卡完全消失。
+
+    更糟的是这时手机侧会缓存一个坏的连接状态，重连报
+
+        org.bluez.Error.Failed br-connection-create-socket
+
+    这是**对端拒绝**，Deck 这边无法自救。这也是「修复配对」没用的原因 ——
+    它清的是 Deck 侧缓存，而拒绝来自手机。
+
+    ## 修复
+
+    `WpConfig.restart()` 之后立即检查：
+
+    1. 有没有设备在 BlueZ 看来是已连接的？没有 -> 不用重建
+    2. A2DP transport 还在吗？在 -> 不用重建
+    3. 设备「已连接」但 transport 没了 -> **断开再连**，让 BlueZ 重新
+       走一次 AVDTP 协商
+
+    为什么是「断开再连」而不是只 `connect`：此时设备在 BlueZ 看来仍是
+    Connected，`connect` 是 no-op，必须先断开才能重新协商。
+
+    重建失败时返回 `a2dp_rebuilt: True`，`set_codec_preset` 把它转成
+    `a2dp_lost` 回传前端，让用户知道要手动重连 —— 而不是只看到
+    「音质切成了但没声音」。
+    """
+    print("重启 WirePlumber 后重建 A2DP")
+
+    src = io.open("bt.py", encoding="utf-8").read()
+
+    # ---- 1. restart() 里调用了重建 ----
+    check("restart() 调用了 A2DP 重建",
+          "_rebuild_a2dp_after_restart()" in src,
+          "重启后不重建，用户必须手动重连")
+
+    # ---- 2. 重建方法存在且有正确逻辑 ----
+    check("有 _rebuild_a2dp_after_restart", 
+          "async def _rebuild_a2dp_after_restart" in src, "")
+    check("有 _has_a2dp_transport",
+          "async def _has_a2dp_transport" in src, "")
+    check("有 connected_macs",
+          "async def connected_macs" in src, "")
+
+    # 重建逻辑里必须「先断开再连接」
+    i = src.find("async def _rebuild_a2dp_after_restart")
+    j = src.find("async def ", i + 40)
+    body = src[i:j if j > 0 else len(src)]
+    i_disc = body.find('"disconnect"')
+    i_conn = body.find('"connect"')
+    check("重建时先 disconnect 再 connect",
+          -1 < i_disc < i_conn,
+          "disconnect=%d connect=%d" % (i_disc, i_conn))
+
+    # ---- 3. 不该无脑重建（先检查是否真的需要）----
+    check("重建前检查了 transport 是否还在",
+          "_has_a2dp_transport()" in body, "")
+    check("重建前检查了有没有已连设备",
+          "connected_macs()" in body, "")
+
+    # ---- 4. 失败不阻断主流程，但要上报 ----
+    check("重建失败返回 True（需要用户手动处理）",
+          "return True" in body, "")
+    check("重建成功返回 False",
+          "return False" in body, "")
+
+    # ---- 5. set_codec_preset 把结果转成 a2dp_lost ----
+    rpc = io.open("rpc_mixins.py", encoding="utf-8").read()
+    check("set_codec_preset 接收 restart 的返回值",
+          "restart_info = await self.wpcfg.restart()" in rpc, "")
+    check("回传 a2dp_lost 字段", '"a2dp_lost"' in rpc, "")
+    k = rpc.find("async def set_codec_preset")
+    l = rpc.find("async def ", k + 40)
+    cp_body = rpc[k:l if l > 0 else len(rpc)]
+    check("a2dp_lost 在 set_codec_preset 的返回值里",
+          '"a2dp_lost": a2dp_lost' in cp_body, "")
+
+    # ---- 6. 真机数据记录在代码里 ----
+    check("bt.py 记录了真机实测数据",
+          "transport=1" in src and "transport=0" in src,
+          "缺少实测记录，后来人会把重建逻辑删掉")
+
+
 def main():
     print("=" * 60)
     print("电源事件与卸载链路")
@@ -398,6 +493,7 @@ def main():
     print()
     test_unavailable_reason_is_reported()
     test_unload_restores_discoverable_timeout()
+    test_wireplumber_restart_rebuilds_a2dp()
 
     print()
     if FAILED:

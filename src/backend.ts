@@ -110,7 +110,7 @@ export const api = {
   diagnoseStutter: () => call<[], any>("diagnose_stutter"),
   fixStutter: () => call<[], { ok: boolean; applied: string[] }>("fix_stutter"),
   setCodecPreset: (preset: string) =>
-    call<[string], { ok: boolean; preset: string; label: string; active_profile: string; available: string[] }>("set_codec_preset", preset),
+    call<[string], { ok: boolean; preset: string; label_key: string; active_profile: string; available: string[]; a2dp_lost?: boolean }>("set_codec_preset", preset),
   setFocusMode: (mode: string) =>
     call<[string], { ok: boolean; mode: string; applied: string[] }>("set_focus_mode", mode),
   setSilenceTimeout: (sec: number) =>

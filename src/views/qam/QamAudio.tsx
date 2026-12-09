@@ -38,10 +38,27 @@ export function QamAudio({
   const pickCodec = async (key: string) => {
     await act(async () => {
       const r = await api.setCodecPreset(key);
-      toaster.toast({
-        title: `${t("set.codec")}: ${t(`codec.${key}`)}`,
-        body: r.active_profile ? t("set.codecCurrent", { codec: r.active_profile }) : "",
-      });
+      // ⚠️ v3.9.1 真机缺陷：重启 WirePlumber 会摧毁 A2DP transport。
+      //
+      // 后端会尝试自动重建，但对端（手机）拒绝时无法自救：
+      //
+      //     org.bluez.Error.Failed br-connection-create-socket
+      //
+      // 这时必须**明确告诉用户**去手机侧重新连接。
+      // 否则用户只看到「音质切成了但没声音」，
+      // 以为插件坏了 —— 而且试什么都没用（因为拒绝来自手机）。
+      if (r.a2dp_lost) {
+        toaster.toast({
+          title: t("set.codec"),
+          body: t("set.codecA2dpLost"),
+          duration: 8000,
+        });
+      } else {
+        toaster.toast({
+          title: `${t("set.codec")}: ${t(`codec.${key}`)}`,
+          body: r.active_profile ? t("set.codecCurrent", { codec: r.active_profile }) : "",
+        });
+      }
       // WirePlumber 重启 + 重新协商要几秒
       setTimeout(refresh, 1500);
     });

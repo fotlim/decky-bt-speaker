@@ -838,7 +838,13 @@ class RpcAudioMixin:
         self.qcfg.apply(preset)
         self.settings["codec_preset"] = preset
         self._save_settings()
-        await self.wpcfg.restart()
+        restart_info = await self.wpcfg.restart()
+        # ⚠️ v3.9.1：重启 WirePlumber 会摧毁 A2DP transport（真机实测）。
+        # `restart()` 会尝试自动重建，但对端拒绝时无法自救。
+        # 这时必须**告诉用户**去手机侧重新连接 ——
+        # 否则用户只看到「音质切成了但没声音」，以为插件坏了。
+        a2dp_lost = bool(isinstance(restart_info, dict)
+                         and restart_info.get("a2dp_rebuilt"))
 
         info = await quality.read_card_info()
         # ⚠️ v3.8.2：`CODEC_PRESETS` 里只有 `label_key`（i18n key），没有 `label`。
@@ -850,6 +856,9 @@ class RpcAudioMixin:
             "label_key": quality.CODEC_PRESETS[preset].get("label_key", ""),
             "active_profile": info.get("active"),
             "available": info.get("available", []),
+            # ⚠️ 为真时说明：重启后 A2DP 没能自动重建。
+            # 前端据此弹一条「请在手机上重新连接」的提示。
+            "a2dp_lost": a2dp_lost,
         }
 
     @_safe

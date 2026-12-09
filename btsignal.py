@@ -109,6 +109,9 @@ class SignalWatcher:
         self._gave_up = False
         # 跨 recv 的字节缓冲（见 _read_one 里关于超时错位的说明）
         self._buf = bytearray()
+        # 设备连上时的回调（用来补播 transport 属性）。
+        # 见 `_dispatch()` 里关于「为什么需要这个」的说明。
+        self.on_device_connected = None
 
     # -- 生命周期 -------------------------------------------------------
     def start(self):
@@ -353,6 +356,30 @@ class SignalWatcher:
             btcache.route_signal(self._cache, path, iface, member, body)
         except Exception as e:  # noqa: BLE001
             self._log("Failed to apply a BlueZ signal (%s): %s" % (member, e))
+            return
+
+        # ⚠️ v3.9.0 真机缺陷：设备连上时要补播 transport 属性。
+        #
+        # 启动时的播种只能覆盖「插件启动时设备已连」这种情况。
+        # 真机上更常见的是反过来：**插件先启动，手机后连**。
+        # 那时启动时的播种什么都拿不到（没设备、没 transport），
+        # 而之后收到的只有「Connected: true」—— 它不带 codec。
+        #
+        # 于是缓存里永远没有 codec，零 fork 快路径永远进不去 ——
+        # 而界面上只是「编码器显示为空」，不报错。
+        #
+        # 所以在这里检测「设备变成已连接」，通知上层去补一次。
+        if (self.on_device_connected is not None
+                and member == "PropertiesChanged"
+                and iface == btcache.IFACE_PROPS
+                and isinstance(body, (list, tuple)) and len(body) >= 2
+                and body[0] == btcache.IFACE_DEVICE
+                and isinstance(body[1], dict)
+                and body[1].get("Connected") is True):
+            try:
+                self.on_device_connected(path)
+            except Exception as e:  # noqa: BLE001
+                self._log("on_device_connected callback failed: %s" % e)
 
     def _decode_body(self, msg):
         """把信号 body 解成 Python 结构。

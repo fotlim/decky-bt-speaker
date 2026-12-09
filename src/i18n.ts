@@ -192,6 +192,10 @@ const EN: Dict = {
   "set.focusManualDesc": "Plugin stays out of it, use the system volume panel",
   "set.codec": "Audio quality (codec)",
   "set.codecCurrent": "Active codec: {codec}",
+  "set.codecA2dpLost": "Quality applied, but the audio link could not be restored. "
+    + "Please turn Bluetooth off and on again on your phone (or \"forget\" this Deck "
+    + "and re-pair). Switching codecs restarts the audio service, which drops the "
+    + "A2DP stream; the phone then caches a stale connection.",
   "set.stutter": "Stutter / quality",
   "set.stutterWifi": "2.4 GHz Wi-Fi interference detected",
   "set.fixStutter": "Fix stuttering",
@@ -464,6 +468,10 @@ const ZH: Dict = {
   "set.focusManualDesc": "插件不插手，完全自己用系统音量面板调",
   "set.codec": "音质（编码器）",
   "set.codecCurrent": "当前实际编码器：{codec}",
+  "set.codecA2dpLost": "音质已应用，但音频链路没能恢复。"
+    + "请在手机上把蓝牙关一次再开（或「忸记」这台 Deck 后重新配对）。"
+    + "切换编码器会重启音频服务，这会中断 A2DP 流；"
+    + "手机侧会因此缓存一个失效的连接状态。",
   "set.stutter": "卡顿 / 音质",
   "set.stutterWifi": "检测到 2.4GHz Wi-Fi 干扰",
   "set.fixStutter": "一键抗卡顿",
