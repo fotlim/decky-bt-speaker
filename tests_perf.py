@@ -449,7 +449,9 @@ def test_a2dp_stale_state():
     4. 设备断开后要从集合里移除，下次连上重新判断
     """
     import io
-    src = io.open("main.py", encoding="utf-8").read()
+    # ⚠️ v3.9.0：RPC 拆到 rpc_mixins.py 后必须合并两份源码
+    src = (io.open("main.py", encoding="utf-8").read() + "\n" +
+           io.open("rpc_mixins.py", encoding="utf-8").read())
 
     check("Plugin 有 _a2dp_ever_ready 状态", "_a2dp_ever_ready" in src, "")
     check("_main 里初始化了该集合",
@@ -494,7 +496,9 @@ def test_unload_does_not_touch_system():
     """
     import io, ast
 
-    src = io.open("main.py", encoding="utf-8").read()
+    # ⚠️ v3.9.0：RPC 拆到 rpc_mixins.py 后必须合并两份源码
+    src = (io.open("main.py", encoding="utf-8").read() + "\n" +
+           io.open("rpc_mixins.py", encoding="utf-8").read())
 
     check("main.py 里没有 _restore_system_config",
           "_restore_system_config" not in src, "")
@@ -866,7 +870,10 @@ def test_preset_rpcs_return_label_key_not_label():
     import sys
     sys.path.insert(0, ".")
 
-    main_src = _io.open("main.py", encoding="utf-8").read()
+    # ⚠️ v3.9.0：RPC 已按领域拆到 rpc_mixins.py，所以要合并两份源码。
+    #    只读 main.py 会「找不到 RPC」—— 那是拆分导致的定位失败，不是功能丢失。
+    main_src = (_io.open("main.py", encoding="utf-8").read() + "\n" +
+                _io.open("rpc_mixins.py", encoding="utf-8").read())
 
     # 1. 三个 RPC 都不能再读 ["label"]
     for name in ("set_latency_profile", "set_codec_preset", "set_eq_preset"):
@@ -1266,6 +1273,73 @@ def test_hero_card_visual():
     check("胶囊有条件渲染", "state.codec?.codec || state.settings?.latency_profile" in sp, "")
 
 
+
+def test_rpc_split_no_loss():
+    """v3.9.0：main.py 拆分后 RPC 一个都不能少。
+
+    `main.py` 原来 2084 行、48 个 RPC 全挤在一个类里。按领域拆成 5 个
+    mixin 后，最大的风险是**漏搬某个方法** —— 而且这种漏搬在静态检查里
+    看不出来（代码语法完全合法，只是那个 RPC 消失了）。
+
+    所以用 `fixtures/rpc-baseline.json`（拆分前抓的基线）逐项比对：
+    RPC 名单、内部方法名单都必须完全一致。
+
+    ⚠️ 为什么基线要存成文件而不是硬编码在测试里：
+        基线是**拆分那一刻的事实快照**，硬编码会让「改基线」和
+        「改测试」混在一起，失去对照意义。
+    """
+    import io as _io
+    import json as _json
+    import ast as _ast
+
+    def collect(path, class_names):
+        tree = _ast.parse(_io.open(path, encoding="utf-8").read())
+        rpc, plain = set(), set()
+        for c in tree.body:
+            if not isinstance(c, _ast.ClassDef) or c.name not in class_names:
+                continue
+            for n in c.body:
+                if not isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                    continue
+                is_rpc = any(
+                    (isinstance(d, _ast.Name) and d.id == "_safe")
+                    for d in n.decorator_list)
+                (rpc if is_rpc else plain).add(n.name)
+        return rpc, plain
+
+    r1, p1 = collect("main.py", {"Plugin"})
+    r2, p2 = collect("rpc_mixins.py", {
+        "RpcAdapterMixin", "RpcDeviceMixin", "RpcAudioMixin",
+        "RpcPowerMixin", "RpcDiagMixin"})
+    rpc, plain = r1 | r2, p1 | p2
+
+    base = _json.load(_io.open("fixtures/rpc-baseline.json", encoding="utf-8"))
+    base_rpc = set(base["rpc"])
+    base_plain = set(base["plain"])
+
+    missing = base_rpc - rpc
+    check("48 个 RPC 一个不少", not missing, "丢失: %s" % sorted(missing))
+    check("没有意外新增的 RPC", not (rpc - base_rpc),
+          "新增: %s" % sorted(rpc - base_rpc))
+    check("内部方法一个不少", not (base_plain - plain),
+          "丢失: %s" % sorted(base_plain - plain))
+
+    # 结构约束：mixin 不能反向依赖 main（否则又变成循环导入）
+    mix_src = _io.open("rpc_mixins.py", encoding="utf-8").read()
+    check("mixin 不 import main（避免循环导入）",
+          "import main" not in mix_src, "")
+    check("mixin 从 rpcbase 取 _safe", "from rpcbase import" in mix_src, "")
+
+    # rpcbase 本身不能依赖 bt / bterr（它们要能被延迟注入）
+    base_src = _io.open("rpcbase.py", encoding="utf-8").read()
+    check("rpcbase 顶层不 import bt", "\nimport bt" not in base_src, "")
+    check("rpcbase 提供 set_deps 注入点", "def set_deps(" in base_src, "")
+
+    # main.py 应该真的变小了（拆分没白做）
+    n_main = len(_io.open("main.py", encoding="utf-8").read().splitlines())
+    check("main.py 已瘦身（< 1600 行）", n_main < 1600, "%d 行" % n_main)
+
+
 def main():
     if not install_decky_stub():
         print("缺少 _decky_stub.py，无法导入 main")
@@ -1288,7 +1362,8 @@ def main():
                test_one_click_fix_and_focus_style,
                test_golden_fixtures,
                test_inhibit_released_when_idle,
-               test_hero_card_visual):
+               test_hero_card_visual,
+               test_rpc_split_no_loss):
         fn()
     print()
     if FAILED:

@@ -56,6 +56,8 @@ INCLUDE_FILES = [
     "quality.py",
     "bterr.py",
     "transport.py",
+    "rpc_mixins.py",
+    "rpcbase.py",
     "dist/index.js",
     "README.md",
     "CHANGELOG.md",
