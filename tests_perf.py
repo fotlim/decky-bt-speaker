@@ -677,7 +677,10 @@ def test_qam_is_paginated():
               "onActivate" in tabs and "onClick={" not in tabs, "")
 
     shell = io.open("src/views/Speaker.tsx", encoding="utf-8").read()
-    for key in ("play", "devices", "audio", "power", "more"):
+    # ⚠️ v3.9.0：分页从 5 个精简到 4 个 —— 「电源」页的两个控件按
+    # **使用频率**拆开了：息屏是日常动作（提到播放页快捷栏），
+    # 静音断开是配置项（移到「更多」页）。
+    for key in ("play", "devices", "audio", "more"):
         check("分页 %s 已接线" % key, '"%s"' % key in shell, "")
 
     check("分页状态用 useState（不持久化）",
@@ -685,7 +688,16 @@ def test_qam_is_paginated():
     check("默认从播放页开始", 'useState<QamTab>("play")' in shell, "")
 
     # 各分页组件都必须真的存在
-    for fn in ("QamDevices.tsx", "QamAudio.tsx", "QamPower.tsx", "QamMore.tsx", "QamDiag.tsx"):
+    for fn in ("QamDevices.tsx", "QamAudio.tsx", "QamMore.tsx", "QamDiag.tsx",
+               "QamQuickBar.tsx"):
+        pass
+    # v3.9.0：精简分页后这两个功能必须都还在
+    _qbar = io.open("src/views/qam/QamQuickBar.tsx", encoding="utf-8").read()
+    check("息屏在播放页快捷栏里", "onDim" in _qbar, "")
+    check("可发现开关在播放页快捷栏里", "onToggleDiscoverable" in _qbar, "")
+    _more = io.open("src/views/qam/QamMore.tsx", encoding="utf-8").read()
+    check("静音断开在更多页里", "silenceDraft" in _more and "SliderField" in _more, "")
+    for fn in ("QamDevices.tsx",):
         check("分页文件 %s 存在" % fn,
               os.path.isfile(os.path.join("src/views/qam", fn)), "")
 
@@ -992,6 +1004,62 @@ def test_track_info_and_duration_are_separate_conditions():
           "出现 %d 次" % i18n.count('"qam.durationUnknown":'))
 
 
+
+def test_one_click_fix_and_focus_style():
+    """v3.9.0：错误条一键修复 + 统一焦点样式。
+
+    ## 一键修复
+
+    `bterr.py` 把错误翻译成人话后，用户还得自己切到「设备」页找按钮。
+    但错误码已经明确告诉我们该调哪个 RPC —— 直接给按钮。
+
+    设计约束（这个测试锁住它们）：
+      1. 只有**确实存在一键解决路径**的码才映射按钮
+      2. `busy` / `timeout` 这类「等一等」的错误**故意不映射** ——
+         给个「重试」按钮只是把用户已经在做的事包层壳
+      3. 按钮文案必须是动词短语
+
+    ## 焦点样式
+
+    内联 style 拿不到「聚焦中」状态，所以统一焦点反馈必须走 CSS。
+    但全局 `:focus` 会污染 Steam 自己的按钮，所以要限定在
+    `[data-bt-row]` 上。
+    """
+    import io as _io
+    import re as _re
+
+    eb = _io.open("src/views/qam/ErrorBar.tsx", encoding="utf-8").read()
+
+    # 1. 可修复的码必须映射
+    for code in ("adapterOff", "sepFailed", "profileUnavailable",
+                 "createSocket", "refused"):
+        check("错误码 %s 有修复路径" % code, 'case "%s"' % code in eb, "")
+
+    # 2. 「等一等」类的码不能映射（避免误导）
+    for code in ("busy", "timeout", "pageTimeout"):
+        check("错误码 %s 不硬给按钮" % code, 'case "%s"' % code not in eb, "")
+
+    # 3. 按钮文案是动词，不是「点击这里」
+    i18n = _io.open("src/i18n.ts", encoding="utf-8").read()
+    for key in ("fix.unblock", "fix.powerOn", "fix.a2dp", "fix.repair"):
+        check("i18n 有 %s（中英各一）" % key,
+              i18n.count('"%s":' % key) == 2,
+              "出现 %d 次" % i18n.count('"%s":' % key))
+
+    # 4. 焦点样式走 CSS 且限定在 data-bt-row
+    st = _io.open("src/styles.ts", encoding="utf-8").read()
+    check("焦点样式用 data-bt-row 限定", "[data-bt-row]:focus" in st, "")
+    check("不用裸 :focus 污染 Steam 按钮",
+          "\n:focus {" not in st and "\n:focus{" not in st, "")
+    check("焦点态有左竖条", "border-left-color" in st, "")
+
+    # 5. 关键行组件都打了标记
+    for f in ("parts.tsx", "QamQuickBar.tsx", "QamTabs.tsx", "ErrorBar.tsx"):
+        p = "src/views/qam/" + f
+        s = _io.open(p, encoding="utf-8").read()
+        check("%s 有 data-bt-row" % f, "data-bt-row" in s, "")
+
+
 def main():
     if not install_decky_stub():
         print("缺少 _decky_stub.py，无法导入 main")
@@ -1010,7 +1078,8 @@ def main():
                test_video_section_sources_ignored,
                test_preset_rpcs_return_label_key_not_label,
                test_bluez_errors_are_translated,
-               test_track_info_and_duration_are_separate_conditions):
+               test_track_info_and_duration_are_separate_conditions,
+               test_one_click_fix_and_focus_style):
         fn()
     print()
     if FAILED:

@@ -16,7 +16,7 @@
  * 一条长滚动。所以只把「行为开关」留在展开态。
  */
 import { useState } from "react";
-import { Focusable, ToggleField } from "@decky/ui";
+import { Focusable, SliderField, ToggleField } from "@decky/ui";
 import { toaster } from "@decky/api";
 import { api } from "../../backend";
 import type { SpeakerStatus } from "../../types";
@@ -27,14 +27,26 @@ import { FaChevronDown, FaChevronRight, FaCopy, FaSync } from "react-icons/fa";
 import { QamBtn } from "./parts";
 import { QamDiag } from "./QamDiag";
 
+/** 秒数说成人话：`5 min` / `90 s`（与 QamPower 里同一套规则）。 */
+function fmtSec(sec: number): string {
+  if (sec <= 0) return "0";
+  if (sec < 60) return `${Math.round(sec)}s`;
+  const m = sec / 60;
+  return Number.isInteger(m) ? `${m} min` : `${m.toFixed(1)} min`;
+}
+
 export function QamMore({
   state, act, refresh, copying, onCopyReport,
+  silenceDraft, onSilenceChange,
 }: {
   state: SpeakerStatus;
   act: (fn: () => Promise<any>, okMsg?: string) => Promise<void>;
   refresh: () => void;
   copying: boolean;
   onCopyReport: () => void;
+  /** 滑杆拖动中的草稿；null = 用后端真实值 */
+  silenceDraft?: number | null;
+  onSilenceChange?: (sec: number) => void;
 }) {
   const s = state.settings || ({} as any);
   const [openAudio, setOpenAudio] = useState(false);
@@ -50,6 +62,8 @@ export function QamMore({
       toaster.toast({ title: t("toast.saveFailed"), body: errMsg(e) });
     }
   };
+
+  const silenceVal = silenceDraft ?? (s.silence_disconnect ?? 0);
 
   return (
     <>
@@ -76,6 +90,26 @@ export function QamMore({
         checked={!!s.resume_restore}
         onChange={(v) => save("resume_restore", v, t("common.ok"))}
       />
+      {/* ⚠️ v3.9.0：静音断开从「电源」页移到这里。
+          它是**配置项**（设一次就不动），不是每次使用都会碰的操作 ——
+          而息屏是日常动作，所以两者分开：息屏提到播放页快捷栏，
+          静音断开留在配置区。 */}
+      {onSilenceChange && (
+        <SliderField
+          label={t("set.silence")}
+          description={
+            silenceVal > 0
+              ? t("qam.silenceOn", { n: fmtSec(silenceVal) })
+              : t("qam.silenceOffDesc")
+          }
+          value={silenceVal}
+          min={0}
+          max={600}
+          step={30}
+          showValue={false}
+          onChange={onSilenceChange}
+        />
+      )}
 
       {/* ---- 音频优化（折叠）---- */}
       <Fold

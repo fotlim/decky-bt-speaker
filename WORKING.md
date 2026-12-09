@@ -1,0 +1,853 @@
+# Bluetooth Speaker — 工作文档
+
+> Decky 插件：把 Steam Deck 变成蓝牙音箱（手机/电脑推流进来，Deck 出声）
+>
+> **当前版本 v3.9.0** · 最后更新 2026-12-09
+
+---
+
+## 目录
+
+- [1. 项目概述](#1-项目概述)
+- [2. 快速开始](#2-快速开始)
+- [3. 架构设计](#3-架构设计)
+- [4. 关键技术实现](#4-关键技术实现)
+- [5. 代码结构](#5-代码结构)
+- [6. 开发流程](#6-开发流程)
+- [7. 测试体系](#7-测试体系)
+- [8. 踩过的坑（重要）](#8-踩过的坑重要)
+- [9. 已知问题](#9-已知问题)
+- [10. 发布与 PR](#10-发布与-pr)
+- [11. 附录](#11-附录)
+
+---
+
+## 1. 项目概述
+
+### 1.1 它解决什么问题
+
+Steam Deck 有不错的扬声器，但**默认不能当蓝牙音箱用** —— 它只能作为音源（连耳机），不能作为音频接收端（接手机的推流）。
+
+这个插件把 Deck 变成一个标准的 A2DP Sink：
+- 手机/电脑在蓝牙列表里能看到这台 Deck
+- 配对后音频推到 Deck 播放
+- 附带息屏播放、均衡器、编码器选择等增强功能
+
+### 1.2 核心能力
+
+| 能力 | 说明 |
+|---|---|
+| 一键变音箱 | 蓝牙开、可发现、配对 agent 就绪 |
+| 免 PIN 配对 | 常驻 `NoInputNoOutput` agent，手机上点一下即可 |
+| 息屏播放 | 屏幕关掉但音频链路不断（真 DPMS Off） |
+| 编码器选择 | 均衡 / 音质优先 / 稳定优先 |
+| 延迟档位 | 低延迟 60ms / 均衡 120ms / 稳定 240ms |
+| 均衡器 | 5 个预设 + AutoEQ 曲线导入 |
+| 曲目信息 | AVRCP 读取对方正在放什么歌 |
+| 诊断 | 13 项自检 + 一键复制报告 |
+
+### 1.3 界面
+
+**只有 QAM 面板**（v3.8.0 起删除了全屏页），五个分页：
+
+| 分页 | 内容 |
+|---|---|
+| 播放 | 曲目卡片、进度、音量、增益 |
+| 设备 | 改名、扫描配对、已配对列表（`⋯` 展开管理） |
+| 音质 | 编码器、延迟、均衡器、AutoEQ 导入 |
+| 电源 | 息屏、静音后自动断开 |
+| 更多 | 行为开关常显；音频优化 / 高级 / 诊断折叠 |
+
+---
+
+## 2. 快速开始
+
+### 2.1 环境要求
+
+- SteamOS 3.9.x（实测 3.9.5 Stable）
+- Decky Loader 已安装
+- 仅支持 **A2DP Sink**（接收），不支持同时接多个音源
+
+### 2.2 本地开发
+
+```powershell
+cd decky-bt-speaker
+
+# 依赖（首次）
+pnpm install
+
+# 构建前端
+pnpm run build          # 输出 dist/index.js
+
+# 类型检查
+npx tsc --noEmit
+
+# 打包成可安装 zip
+python pack.py          # 输出到 ../decky-bt-speaker.zip
+```
+
+> ⚠️ `pack.py` 输出到**父目录**。如果连续打多个版本，会互相覆盖 —— 打完立刻改名。
+
+### 2.3 部署到 Deck
+
+```powershell
+# 1. 上传
+scp decky-bt-speaker.zip deck@<DECK_IP>:/home/deck/
+
+# 2. 安装脚本（在 Deck 上）
+cat > /home/deck/install.sh << 'EOF'
+#!/bin/bash
+set -e
+cd /home/deck && rm -rf bt-lab && mkdir -p bt-lab && cd bt-lab && unzip -q ../decky-bt-speaker.zip
+DST=/home/deck/homebrew/plugins/decky-bt-speaker
+rm -rf "$DST"
+cp -a /home/deck/bt-lab/decky-bt-speaker "$DST"
+systemctl restart plugin_loader
+sleep 5
+grep '"version"' "$DST/package.json" | head -1
+echo "INSTALL_DONE"
+EOF
+
+# 3. 执行（需 sudo 密码）
+ssh -t deck@<DECK_IP> "sudo bash /home/deck/install.sh"
+```
+
+### 2.4 测试
+
+```powershell
+# Windows 必须先设编码，否则中文输出会崩
+$env:PYTHONIOENCODING='utf-8'
+
+python tests_offline.py    # 离线逻辑（最大，1755 行）
+python tests_api.py        # 前后端接口一致性
+python tests_rpc.py        # RPC 冒烟
+python tests_perf.py       # 性能与结构回归
+python tests_bundle.py     # 产物完整性
+python tests_store.py      # 商店合规
+python tests_i18n.py       # 中英文案对齐
+python tests_dbus.py       # D-Bus 线格式
+```
+
+---
+
+## 3. 架构设计
+
+### 3.1 整体分层
+
+```
+┌─────────────────────────────────────────────┐
+│  QAM 面板 (React + TypeScript)              │
+│  Speaker.tsx → 5 个分页组件                  │
+└────────────────┬────────────────────────────┘
+                 │ @decky/api call(route, ...args)
+┌────────────────▼────────────────────────────┐
+│  main.py — Plugin 类，48 个 RPC             │
+│  @_safe 装饰器统一错误处理                    │
+└────────────────┬────────────────────────────┘
+                 │
+     ┌───────────┼───────────┬──────────────┐
+     ▼           ▼           ▼              ▼
+  ┌──────┐  ┌────────┐  ┌────────┐  ┌──────────┐
+  │ bt.py│  │screen.py│  │ eq.py  │  │metadata.py│
+  │BlueZ │  │息屏/背光 │  │均衡器   │  │AVRCP     │
+  └──┬───┘  └────┬────┘  └───┬────┘  └────┬─────┘
+     │           │           │            │
+     ▼           ▼           ▼            ▼
+  bluetoothctl  gamescope  WirePlumber   busctl
+  busctl        D-Bus      PipeWire      org.bluez
+```
+
+### 3.2 数据流：轮询
+
+`store.ts` 是单一状态源，`status()` RPC 是唯一入口。
+
+```typescript
+// 三档轮询间隔，按状态自适应
+FAST_MS  = 2000    // 有音频在播
+IDLE_MS  = 8000    // 已连接但静音
+HIDDEN_MS= 30000   // 面板不可见
+```
+
+用 `setTimeout` 链（不是 `setInterval`），所以间隔能随状态变化。
+
+可见性用**引用计数**（`acquireVisible()` / `_visibleCount`）而非布尔 —— 早期用布尔时，
+QAM 卸载会把仍在前台的界面一起降频。
+
+### 3.3 后端并发
+
+`status()` 内部用 `asyncio.ensure_future` 并发四个互不依赖的读取：
+
+```python
+adapter_task = ensure_future(self._read_adapter())
+volume_task  = ensure_future(self._read_volume_and_live())
+devices_task = ensure_future(self._read_devices())
+codec_task   = ensure_future(self._read_codec())
+```
+
+这样总耗时 ≈ 最慢的那个，而不是四者之和。
+
+---
+
+## 4. 关键技术实现
+
+### 4.1 息屏不断音（最难的部分）
+
+**问题**：Steam 会在 5 分钟无操作时调暗屏幕，15 分钟时挂起。挂起会断音频。
+
+**方案**：两层配合
+
+#### 第一层：阻止 Steam 自动挂起
+
+调用 Steam 的 `org.freedesktop.ScreenSaver.Inhibit(ss) -> u`，拿到 cookie。
+**cookie 的生命周期 == D-Bus 连接的生命周期** —— 只要连接不断，抑制就有效。
+
+```
+inhibit.py → 维持一个常驻 D-Bus 连接
+```
+
+#### 第二层：真关屏（不是调暗）
+
+用 Gamescope 的私有 Wayland 协议 `gamescope_control`（v7），
+`display_sleep` 自 v4 起可用：
+
+```
+(display_type_flags, flags)
+  display_type: internal=0x1, external=0x2
+  flags:        sleep=1, wake=2
+```
+
+发 `display_sleep(0x1, 1)` 会触发**真正的 DPMS Off**，比调背光省电得多。
+
+**Wayland 线格式**（手写实现，见 `gamescope.py`）：
+
+```
+8 字节头: (object_id, size<<16 | opcode)
+  ⚠️ size 包含这 8 字节头本身
+字符串:  长度前缀（含 NUL）+ NUL + 补齐到 4 字节边界
+```
+
+### 4.2 曲目信息（AVRCP）
+
+**数据源**：`busctl get-property org.bluez <player_path> org.bluez.MediaPlayer1 Track`
+
+**player 路径**有坑：不同 BlueZ 版本路径不同
+
+```
+老版本: /org/bluez/hci0/dev_XX_XX_XX_XX_XX_XX/player0
+新版本: /org/bluez/hci0/dev_XX_XX_XX_XX_XX_XX/avrcp/player0   ← 多了 /avrcp/
+```
+
+所以必须用 `parse_player_paths()` 从 `busctl tree` 输出里动态提取，
+不能硬编码路径。
+
+**单位陷阱**（详见 [第 8 章](#8-踩过的坑重要)）：
+
+| 字段 | 单位 | 特殊值 |
+|---|---|---|
+| `Duration` | **微秒** | `0xFFFFFFFF` = 未知 |
+| `Position` | **毫秒** | — |
+
+### 4.3 蓝牙输入节点检测（live）
+
+**关键事实**：`wpctl status` 的 Sources 分节**不显示 `bluez_input`**。
+
+```
+$ wpctl status
+Audio
+ ├─ Sources:
+ │      62. Audio Coprocessor Internal Microphone   ← 只有真实声卡
+```
+
+`bluez_input.<MAC>` 只在 `pw-dump` 的 `node.name` 里可见。
+
+**所以判断「音频链路是否通了」必须用 `pw-dump`**：
+
+```python
+states = await a2dp.read_node_states()   # 走 pw-dump，带 1.5s 缓存
+has_input = any("bluez_input" in s["name"] for s in states)
+```
+
+### 4.4 编码器配置（WirePlumber）
+
+配置文件：`~/.config/wireplumber/wireplumber.conf.d/55-bt-speaker-quality.conf`
+
+**致命细节**：`bluez5.*` 的列表值必须写成**带引号的字符串**，不能写成 JSON 数组。
+
+```conf
+# ✅ 正确
+bluez5.codecs = "[ sbc_xq aac sbc ]"
+
+# ❌ 错误 —— WirePlumber 0.5.18 合并时类型不兼容，整条静默跳过
+bluez5.codecs = [ sbc_xq aac sbc ]
+```
+
+错误写法不会报错，只会**静默失效**。日志里能看到：
+
+```
+wp-json-utils: skipping merge of bluez5.roles as JSON values are not compatible containers
+```
+
+### 4.5 均衡器
+
+用 PipeWire 的 `filter-chain` 实现，配置文件在 `~/.config/pipewire/pipewire.conf.d/`。
+
+预设：`flat` / `bass` / `vocal` / `bright` / `loudness` / `custom`（AutoEQ 导入）。
+
+⚠️ 均衡器开启后 `filter-chain-capture` 会出现在 Sources 里 —— 这是**插件自己的节点**，
+不是外部音源。`nodes._BUILTIN_HINTS` 必须包含它，否则会误报「正在播放」。
+
+### 4.6 错误翻译
+
+`bterr.py` 把 BlueZ 错误码映射成 i18n key：
+
+```python
+_REASON_MAP = {
+    "br-connection-create-socket": "err.createSocket",
+    "br-connection-unknown":       "err.unknown",
+    "br-connection-busy":          "err.busy",
+    # ... 共 12 种
+}
+```
+
+**设计原则**：
+1. 后端只认码、给 key，**文案全在前端 i18n**（中文不写进 Python）
+2. 一条错误只给**一个主行动**（罗列三个方案等于没给方案）
+3. 认不出的**不硬编**，返回 `None` 显示原文
+4. 匹配**按长度优先**（否则 `unknown` 会抢走 `create-socket`）
+
+---
+
+## 5. 代码结构
+
+### 5.1 Python 后端
+
+| 文件 | 行数 | 职责 |
+|---|---|---|
+| `main.py` | 2006 | Plugin 类，48 个 RPC，状态聚合 |
+| `bt.py` | 1151 | BlueZ 封装（bluetoothctl + busctl） |
+| `screen.py` | 818 | 息屏、背光、Gamescope 协议 |
+| `inhibit.py` | 415 | 休眠抑制（D-Bus cookie） |
+| `metadata.py` | 406 | AVRCP 曲目信息 |
+| `btutil.py` | 382 | 蓝牙工具函数 |
+| `a2dp.py` | 361 | A2DP 就绪判定 |
+| `eq.py` | 330 | 均衡器 |
+| `dbusmini.py` | 329 | 极简 D-Bus 客户端 |
+| `output.py` | 289 | 输出设备、延迟档位 |
+| `gamescope.py` | 288 | Gamescope 私有协议 |
+| `dimsession.py` | 268 | 息屏会话状态机 |
+| `pack.py` | 267 | 打包脚本 |
+| `quality.py` | 266 | 编码器预设 |
+| `nodes.py` | 230 | PipeWire 节点解析 |
+| `power.py` | 172 | 睡眠唤醒恢复 |
+| `silence.py` | 154 | 静音检测 |
+| `wifi.py` | 155 | WiFi 干扰检测 |
+| `focus.py` | 141 | 音频焦点 |
+| `bterr.py` | 75 | 错误翻译 |
+
+### 5.2 前端
+
+| 文件 | 行数 | 职责 |
+|---|---|---|
+| `src/views/qam/QamDevices.tsx` | 572 | 设备页（扫描/配对/管理） |
+| `src/i18n.ts` | 547 | 中英文案（218 key） |
+| `src/views/Speaker.tsx` | 510 | QAM 主壳 + 播放页 |
+| `src/views/qam/QamMore.tsx` | 379 | 更多页（折叠组） |
+| `src/components.tsx` | 331 | 通用组件 |
+| `src/types.ts` | 294 | 类型定义 |
+| `src/views/qam/QamAudio.tsx` | 214 | 音质页 |
+| `src/uiComposition.ts` | 201 | 旧版 loader 兼容探测 |
+| `src/views/qam/QamTabs.tsx` | 183 | 分页条 + 选项行 |
+| `src/views/qam/QamDiag.tsx` | 182 | 诊断 |
+| `src/views/DimOverlay.tsx` | 166 | 息屏遮罩（全局组件） |
+| `src/store.ts` | 161 | 状态轮询单例 |
+| `src/theme.ts` | 156 | 设计 token |
+| `src/backend.ts` | 132 | API 封装 + 错误类型 |
+| `src/views/qam/QamPower.tsx` | 104 | 电源页 |
+| `src/progress.ts` | 85 | 进度插值 |
+| `src/styles.ts` | 73 | 全局样式注入 |
+| `src/views/qam/parts.tsx` | 66 | QAM 小部件 |
+| `src/version.ts` | 51 | 版本信息 |
+| `src/index.tsx` | 43 | 插件入口 |
+| `src/dimState.ts` | 38 | 息屏状态 |
+
+### 5.3 RPC 清单（48 个）
+
+```
+状态类    status, get_screen, get_inhibit, get_screen_diag,
+          diagnose, report, get_log, get_codec_info, list_outputs
+
+适配器    set_discoverable, set_power, unblock_rfkill, restart_agent
+
+设备      scan_start, scan_list, scan_stop, pair_device, pair_device_full,
+          forget_device, repair_device, device_action, disconnect_all,
+          set_alias, wait_a2dp, fix_a2dp
+
+音量      set_volume, step_volume, set_mute, boost_volume, set_auto_gain,
+          set_volume_baseline, reset_volume_baseline
+
+音质      set_codec_preset, remove_quality, set_latency_profile,
+          set_eq_preset, remove_eq, import_autoeq, set_multi_output,
+          apply_tuning, remove_tuning
+
+息屏      dim_screen, undim_screen
+
+其他      set_focus_mode, set_silence_timeout, set_setting,
+          diagnose_stutter, fix_stutter
+```
+
+---
+
+## 6. 开发流程
+
+### 6.1 改代码的标准流程
+
+```
+1. 改代码
+2. npx tsc --noEmit           ← 类型检查
+3. pnpm run build             ← 构建
+4. 跑八套测试                  ← 必须全绿
+5. python pack.py             ← 打包
+6. 部署到 Deck 实测            ← 关键！测试绿 ≠ 真机对
+7. 验证通过后提交
+```
+
+**第 6 步不能省。** 这个项目有 5 个 bug 是测试全绿但真机能看出来的：
+
+| 版本 | 现象 | 测试为什么没抓到 |
+|---|---|---|
+| 3.8.1 | 没连手机却显示「正在播放」 | 测试样本里没有 `filter-chain` 节点 |
+| 3.8.2 | 日志每 2 秒刷屏 | 测试样本里没有 Video 区块 |
+| 3.8.3 | 切编码器弹「失败」 | 测试只验证 RPC 存在，不验证返回值结构 |
+| 3.8.5 | 能出声但界面说没在播 | 测试用的是合成数据，不是真机 `pw-dump` |
+| 3.8.6~8 | 时长错三次 | 测试样本的 `Duration` 是按毫秒写的 |
+
+### 6.2 提交信息规范
+
+用 Conventional Commits，**首行写结论不写过程**：
+
+```
+fix: five bugs the real Deck found that the tests could not (v3.8.8)
+feat!: drop the full page and put everything in the QAM panel (v3.8.3)
+```
+
+`!` 表示破坏性变更。版本号写在末尾括号里。
+
+### 6.3 版本号规则
+
+语义化版本，但**这个项目偏保守**：
+
+| 变更类型 | 版本位 | 例 |
+|---|---|---|
+| 删界面 / 改架构 | minor | 3.7.0 → 3.8.0 |
+| 修 bug | patch | 3.8.0 → 3.8.1 |
+| 加功能 | minor | 3.4.x → 3.5.0 |
+
+> 为什么删界面只升 minor 不升 major：插件还没到 1.0 语义，
+> 而且 Decky 商店对 major 版本号没有特殊处理。
+
+---
+
+## 7. 测试体系
+
+### 7.1 八套测试
+
+| 测试 | 行数 | 覆盖 |
+|---|---|---|
+| `tests_offline.py` | 1755 | 离线逻辑（解析、格式化、状态机） |
+| `tests_perf.py` | 811 | 结构回归（防功能丢失、防性能退化） |
+| `tests_dbus.py` | 439 | D-Bus 线格式（字节级） |
+| `tests_rpc.py` | 319 | RPC 冒烟 |
+| `tests_store.py` | 226 | 商店合规（plugin.json、文件名 ASCII 等） |
+| `tests_i18n.py` | 191 | 中英 key 对齐 + 无硬编码中文 |
+| `tests_api.py` | 184 | 前后端接口一致性 |
+| `tests_bundle.py` | 160 | 产物完整性 |
+
+### 7.2 跨平台注意
+
+测试要能在 Windows 和 Linux 都跑。POSIX-only 的 API 必须 guard：
+
+```python
+if os.name == "posix":
+    # os.getuid / socket.AF_UNIX / sysfs 背光路径 / sh -n
+```
+
+Windows 上必须设编码，否则中文输出会崩：
+
+```powershell
+$env:PYTHONIOENCODING='utf-8'
+```
+
+### 7.3 值得学习的测试
+
+**`test_no_feature_lost_after_full_page_removal`** —— 删界面时最容易丢功能入口。
+这个测试逐个断言 25 个功能在 QAM 里有调用：
+
+```python
+required = {
+    "改名": "api.setAlias(",
+    "扫描": "api.scanStart(",
+    "重新配对": "api.repairDevice(",
+    # ... 共 25 项
+}
+missing = [k for k, v in required.items() if v not in qam]
+```
+
+**`test_bluez_errors_are_translated`** —— 37 项断言，包含：
+- 12 种错误码都能识别
+- 认不出的**不误判**
+- 长 reason 优先（`create-socket` 不被 `unknown` 抢走）
+- 每个 key 在 i18n 表里**中英各一**
+
+---
+
+## 8. 踩过的坑（重要）
+
+这一章是血泪史，**改相关代码前必读**。
+
+### 8.1 `wpctl status` 的多个陷阱
+
+#### 坑 1：Video 区块也有 Sources
+
+```bash
+$ wpctl status
+Audio
+ ├─ Sources:
+ │      62. Audio Coprocessor Internal Microphone   ← 我们要的
+Video
+ ├─ Sources:
+ │  *   93. (null)                                  ← gamescope！不是音频设备
+```
+
+**旧实现只按二级标题切分，不区分顶层区块**，于是 gamescope 被当成外部音源。
+
+后果：虚假「正在播放」+ 自动增益每 2 秒改它的音量 → 日志无限刷屏
+`Auto-gain failed: Node 93 does not support volume`。
+
+**修复**：只在 Audio 顶层区块内收集节点，用 `seen_top` 标记兼容没有顶层标题的老版输出。
+
+#### 坑 2：`bluez_input` 不在 `wpctl status` 里
+
+`wpctl status` 的 Sources 只显示**友好名**（设备名），不显示 `node.name`。
+`bluez_input.<MAC>` 只在 `pw-dump` 的 JSON 里。
+
+**后果**：用 `wpctl status` 判断「有没有蓝牙输入」**永远返回 False**。
+
+#### 坑 3：`filter-chain` 是插件自己的节点
+
+均衡器开启后 `filter-chain-capture` 会出现在 Sources 里。
+它不是外部音源，但名字不含内置声卡关键词 → 被兜底逻辑判成 `external`。
+
+**修复**：`_BUILTIN_HINTS` 必须包含：
+```
+"filter-chain", "filter_chain",
+"combine-stream", "combine_stream",
+"bt-speaker-eq", "bt-speaker-multi",
+"virtual", "stream/input/source"
+```
+
+#### 坑 4：内置麦克风的真实名字
+
+Deck 内置麦克风叫：
+```
+Family 17h/19h HD Audio Controller Headset Microphone
+```
+旧的关键词列表（`built-in` / `builtin` / `alsa_input` / `internal`）**一个都不含**，
+于是内置麦克风被当成外部蓝牙源 → 虚假播放 + 自动增益打到麦克风。
+
+### 8.2 AVRCP 的单位与哨兵值
+
+#### 坑 5：`Duration` 是微秒
+
+真机：3 分钟的歌显示 `712582:47`。
+
+```
+712582:47 = 42,754,967 秒
+busctl 原始值 = 42,754,967,000
+```
+
+正好 1000 倍。AVRCP 的 `Duration` 单位是**微秒**。
+
+#### 坑 6：`0xFFFFFFFF` 是哨兵值
+
+修完单位后还是不对：`71:34`。
+
+播放器发的是 `0xFFFFFFFF` —— AVRCP 规范里表示**「时长未知」**。
+按微秒换算是 4294 秒 ≈ 71 分钟，**恰好落在「超过 2 小时」的阈值之内**，没拦住。
+
+**教训**：协议规范里的哨兵值必须**精确匹配**，不能靠经验阈值猜。
+
+#### 坑 7：`Position` 确实是毫秒
+
+BlueZ 的不一致：`Duration` 微秒，`Position` 毫秒。**不能「顺手统一」**。
+测试里专门锁住了：
+
+```python
+check("Position 仍按毫秒处理",
+      "position_ms = parse_busctl_uint(pos_raw)" in src, "")
+```
+
+### 8.3 WirePlumber 配置
+
+#### 坑 8：列表值必须是字符串
+
+```conf
+# ✅ 字符串
+bluez5.roles = "[ a2dp_sink a2dp_source ]"
+
+# ❌ 数组 —— 静默跳过，不报错
+bluez5.roles = [ a2dp_sink a2dp_source ]
+```
+
+WirePlumber 0.5.18 合并时类型不兼容，整条跳过。日志：
+```
+wp-json-utils: skipping merge of bluez5.roles as JSON values are not compatible containers
+```
+
+**后果**：配置从未生效，系统仍带 `hfp_ag`，手机把 Deck 协商成通话网关。
+
+#### 坑 9：`hw-volume` 不要加 `a2dp_sink`
+
+加上会把音量控制权交给对端（Windows 滑块直接改 Deck 音量），
+表现为「电脑声音很小，手机正常」。
+
+```conf
+bluez5.hw-volume = "[ a2dp_source ]"   # 只保留 source
+```
+
+### 8.4 Decky 前端
+
+#### 坑 10：`DropdownItem` 在 QAM 里会崩
+
+`DropdownItem` 会打开 Steam 的原生 ContextMenu。关闭时
+`NavigationManager` 无法把焦点还给 QAM 侧栏，**导致整个面板被关闭**。
+
+**所以 QAM 里不能用 `DropdownItem`**，改用内联的单选行（`QamOptionRows`）。
+
+#### 坑 11：`Focusable` 不要同时用 `onActivate` 和 `onClick`
+
+Steam 会**同时**触发 `onActivate` 和合成一个 DOM `click` → 双重执行。
+
+```tsx
+// ❌ 会执行两次
+<Focusable onActivate={fn} onClick={fn}>
+
+// ✅
+<Focusable onActivate={fn}>
+```
+
+#### 坑 12：裸 `<input>` / `<textarea>` 手柄选不中
+
+游戏模式的焦点树里选不中裸输入框，**也就唤不起软键盘**。
+必须包 `Focusable` 并手动 `.focus()`：
+
+```tsx
+<Focusable onActivate={() => ref.current?.focus()}>
+  <input ref={ref} ... />
+</Focusable>
+```
+
+#### 坑 13：`SliderField` 没有 on-release 回调
+
+只有 `onChange`，拖动时会连续触发。需要防抖的话由父组件自己管（400ms）。
+
+#### 坑 14：QAM 内容区只有 ~415px
+
+面板 760→1280 是 520px，减去左侧导航条 ~70px，**内容区约 415px**。
+紧凑设备行刚好放得下：图标 16 + 名称（flex）+ 按钮 56 ≈ 390px。
+
+#### 坑 15：`@decky/ui/dist` 不附带 CSS
+
+所有样式必须内联，不能用 class。
+
+#### 坑 16：息屏遮罩要挂全局组件
+
+QAM 面板的 DOM 被 Steam 容器包着，容器带 `transform`，
+会让 `position: fixed` 的包含块退化成那个容器 —— **遮罩盖不住顶栏**。
+
+必须用 `routerHook.addGlobalComponent()` 挂到全局 React 树。
+
+### 8.5 后端环境
+
+#### 坑 17：Decky 后端没有会话环境变量
+
+Decky 后端进程**没有** `XDG_RUNTIME_DIR` 和 `DBUS_SESSION_BUS_ADDRESS`。
+
+- `btutil.py::_user_session_env()` 负责补
+- `screen._systemctl_user()` 也要补
+
+#### 坑 18：SSH 断开会杀掉子进程
+
+普通 `nohup` 的子进程在 SSH 断开时会被杀。长任务必须：
+
+```bash
+systemd-run --user --collect --unit=<name> <command>
+```
+
+#### 坑 19：任何输入都会重置 Steam 的 idle 计时
+
+做息屏计时测量时，**不能有任何注入的活动**（包括 SSH 命令），否则测不准。
+
+---
+
+## 9. 已知问题
+
+### 9.1 未修
+
+| 问题 | 影响 | 状态 |
+|---|---|---|
+| `status.codec` 为空 | 界面上不显示当前编码器 | 已定位：`audio-gateway` profile 下 `focus.get_active_profile()` 拿不到信息，`_read_codec` 静默失败 |
+| 截图仍是 v3.8.0 拍的 | README 里 5 张图可见已修的 bug | `docs/screenshots/README.md` 已逐张标注说明 |
+
+### 9.2 环境限制（非 bug）
+
+| 现象 | 原因 |
+|---|---|
+| 时长显示「时长未知」 | 对端播放器持续上报 `0xFFFFFFFF`，插件无解 |
+| 某些设备连不上（`br-connection-create-socket`） | 对端缓存了坏的服务记录，需在设备上「忘记」后重配 |
+| 同时只能接一个音源 | AVDTP 协议限制，不是插件问题 |
+
+### 9.3 设计取舍
+
+| 决定 | 理由 |
+|---|---|
+| 只保留 QAM，删除全屏页 | 两个界面能改同一设置会互相打架（曾有 10 处重叠） |
+| 圆角 3~4px（不是胶囊 18px） | 更贴合 SteamOS 的硬朗风格 |
+| 不透明色阶（不是半透明） | 半透明白叠在 QAM 的半透明背景上会发灰 |
+| 认不出的错误不翻译 | 宁可显示原文，也不给可能误导的指引 |
+| `RADIUS.full`(999) 保留给状态点 | 圆形是状态点的通用视觉语言 |
+
+---
+
+## 10. 发布与 PR
+
+### 10.1 发布流程
+
+```powershell
+# 1. 确认工作区干净
+git status --short
+
+# 2. 打 tag（必须在正确提交上！）
+git tag -a v3.8.9 -m "v3.8.9 description"
+git push origin v3.8.9
+
+# 3. 验证 tag 指向
+git rev-parse v3.8.9
+git log --oneline -1 v3.8.9
+
+# 4. 创建 Release（带附件）
+gh release create v3.8.9 --repo fotlim/decky-bt-speaker `
+  --title "v3.8.9 — 一句话摘要" `
+  --notes-file notes.md `
+  "..\decky-bt-speaker.zip" --latest
+
+# 5. 验证
+gh api repos/fotlim/decky-bt-speaker/releases/latest --jq '.tag_name'
+```
+
+> ⚠️ **建 Release 前必须先确认 tag 存在且指向正确。**
+> 如果 tag 不存在，GitHub 会自动在默认分支 HEAD 上创建 —— 指向错误位置。
+
+### 10.2 PR（Decky 商店）
+
+仓库：`SteamDeckHomebrew/decky-plugin-database`
+PR：**#1206**
+分支：`add/decky-bt-speaker`
+
+```powershell
+cd _db
+
+# 更新 submodule 指针
+git submodule update --remote --init plugins/decky-bt-speaker
+git add plugins/decky-bt-speaker
+git commit -m "chore: bump decky-bt-speaker to v3.8.9"
+git push origin add/decky-bt-speaker
+```
+
+### 10.3 PR 卡点
+
+`Build plugin` 检查需要 **Plugin Review 团队**（team id 20198167）
+在 `testing_env` 环境人工批准。
+
+我们的账号 `current_user_can_approve: false`，**无权操作**。
+
+**约束**：不催维护者、不发评论、不打标签、不发 issue。
+
+---
+
+## 11. 附录
+
+### 11.1 关键路径
+
+| 项 | 路径 |
+|---|---|
+| 工作区 | `C:\Users\LinOcean\Documents\deepseek-harness\SteamOS_MOD` |
+| 插件目录 | `decky-bt-speaker/` |
+| 商店仓库克隆 | `_db/` |
+| 主仓库 | `https://github.com/fotlim/decky-bt-speaker` |
+| Deck 插件目录 | `/home/deck/homebrew/plugins/decky-bt-speaker` |
+| Deck 配置 | `/home/deck/homebrew/data/decky-bt-speaker/settings.json` |
+| Deck 日志 | `/home/deck/homebrew/logs/decky-bt-speaker/bt-speaker.log` |
+| 均衡器配置 | `~/.config/pipewire/pipewire.conf.d/` |
+| WirePlumber 配置 | `~/.config/wireplumber/wireplumber.conf.d/` |
+
+### 11.2 设计 token（`theme.ts`）
+
+```typescript
+COLORS = {
+  bg: "#0e141b",  panel: "#161d26",  panelAlt: "#1b232e",
+  accent: "#1a9fff",            // Steam 蓝
+  accentWarm: "#e2453c",        // 危险/警告
+  ok: "#59bf40",  warn: "#d7a41a",
+  text: "#dbe2e9",  sub: "#8f9ba8",  dim: "#66707a",
+  border: "rgba(255,255,255,0.06)",
+  borderStrong: "rgba(255,255,255,0.10)",
+  surface: "#1a222c",  surfaceHover: "#222c38",  surfaceActive: "#2a3644",
+}
+
+SPACE  = { xs:4, sm:6, md:8, lg:12, xl:16, xxl:20, section:18 }
+FONT   = { caption:11, small:12, body:13, bodyLg:14, title:18, page:26 }
+RADIUS = { sm:3, md:3, lg:4, full:999 }
+```
+
+### 11.3 常用命令速查
+
+```powershell
+# 环境准备
+$env:PYTHONIOENCODING='utf-8'
+$env:PATH = "C:\Users\LinOcean\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin;" + $env:PATH
+
+# 构建
+node "C:\Users\LinOcean\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\pnpm\bin\pnpm.mjs" run build
+
+# 连 Deck
+ssh -i "$env:USERPROFILE\.ssh\id_ed25519" -o IdentitiesOnly=yes -o BatchMode=yes `
+    -o StrictHostKeyChecking=yes deck@192.168.137.238
+
+# 查 Deck 上的蓝牙状态
+export XDG_RUNTIME_DIR=/run/user/1000
+bluetoothctl devices Connected
+wpctl status
+pactl list cards
+pw-dump | grep -oE "bluez_input\.[0-9A-F_]+"
+```
+
+### 11.4 版本历史
+
+| 版本 | 要点 |
+|---|---|
+| 3.8.8 | 5 个真机 bug（live 检测、时长单位、哨兵值、曲目判定、错误翻译） |
+| 3.8.3 | 删全屏页，全部并入 QAM；3 个预设 RPC 的 `KeyError` |
+| 3.8.2 | `wpctl status` 的 Video 区块被当成音频设备 |
+| 3.8.1 | 真机截图暴露的 4 个 bug |
+| 3.8.0 | 全屏页删除 |
+| 3.5.0 | 三个常改设置搬进 QAM |
+| 3.4.4 | 看护与插件共享心跳路径 |
+| 3.4.3 | 息屏卡死 |
+| 3.4.2 | 播放中爆音 |
+| 3.4.1 | 息屏后自动亮回 |
+| 3.4.0 | 真关屏 + 防休眠 |
+| 3.3.2 | 商店合规清理 |
+
+---
+
+*文档生成于 2026-12-09 · 对应代码 v3.9.0*

@@ -2027,6 +2027,82 @@ def test_avrcp_duration_is_microseconds():
         check("正常值 %d 仍正确" % us, got == want, "得到 %s" % got)
 
 
+def test_media_transport_codec():
+    """v3.9.0：用 MediaTransport1 读编码器，修复 status.codec 为空。
+
+    真机问题：界面上看不到当前编码器，`status.codec` 恒为空。
+
+    根因：`focus.get_active_profile()` 读 `pactl list cards` 的
+    `Active Profile:` 行，真机上是 `audio-gateway` —— 这个名字里
+    既没有 `a2dp-sink` 也没有编码器名，`summarize_profile()` 认不出。
+
+    `org.bluez.MediaTransport1` 的 `Codec` 属性直接是 AVDTP 协商出的
+    一字节编码器 ID，不依赖 PipeWire 给 profile 起什么名字。
+
+    这个测试锁住：ID 映射、路径解析、属性解析、音量百分比换算。
+    """
+    import transport
+
+    # 1. AVDTP 编码器 ID 映射（按规范 §8.21.5）
+    for cid, want in (
+        (0x00, "SBC"),
+        (0x02, "MPEG-2,4 AAC"),
+        (0x04, "aptX"),
+        (0x06, "aptX HD"),
+        (0x08, "LDAC"),
+        (0x09, "Opus"),
+    ):
+        got = transport.codec_name(cid)
+        check("编码器 0x%02X -> %s" % (cid, want), got == want, "得到 %r" % got)
+
+    # 认不出的 ID 要能给出可读的十六进制，不能崩
+    check("未知编码器降级为十六进制",
+          transport.codec_name(0x99) == "Codec 0x99",
+          transport.codec_name(0x99))
+    check("None 不崩", transport.codec_name(None) == "", "")
+
+    # 2. transport 路径解析：fd<N> 结尾
+    tree = (
+        "\u251c\u2500 /org/bluez/hci0\n"
+        "\u2502 \u251c\u2500 /org/bluez/hci0/dev_CC_42_10_8A_70_42\n"
+        "\u2502 \u2502 \u251c\u2500 /org/bluez/hci0/dev_CC_42_10_8A_70_42/avrcp\n"
+        "\u2502 \u2502 \u2502 \u2514\u2500 /org/bluez/hci0/dev_CC_42_10_8A_70_42/avrcp/player0\n"
+        "\u2502 \u2502 \u2514\u2500 /org/bluez/hci0/dev_CC_42_10_8A_70_42/fd0\n"
+    )
+    paths = transport.parse_transport_paths(tree)
+    check("找到 fd0 transport", len(paths) == 1 and paths[0].endswith("/fd0"), str(paths))
+    check("不把 player0 当成 transport",
+          all("/player" not in p for p in paths), str(paths))
+
+    # 3. busctl get-property 的单值输出解析
+    for raw, want_sig, want_val in (
+        ("y 6", "y", "6"),
+        ('s "active"', "s", "active"),
+        ("q 64", "q", "64"),
+        ("u 120", "u", "120"),
+    ):
+        sig, val = transport.parse_props(raw)
+        check("解析 %r" % raw, (sig, val) == (want_sig, want_val), "得到 %r" % ((sig, val),))
+
+    check("空输入不崩", transport.parse_props("") == ("", ""))
+    check("parse_int 正常", transport.parse_int("y 6", None) == 6, "")
+    check("parse_int 非法值返回默认", transport.parse_int("bad", None) is None, "")
+
+    # 4. summarize：音量 0-127 映射到百分比
+    s = transport.summarize(codec_id=0x06, state="active", volume=64)
+    check("summarize codec", s["codec"] == "aptX HD", str(s))
+    check("summarize active", s["active"] is True, str(s))
+    check("音量 64/127 ≈ 50%", s["volume_pct"] == 50, str(s))
+
+    s2 = transport.summarize(codec_id=0x00, state="idle", volume=127)
+    check("idle 不是 active", s2["active"] is False, str(s2))
+    check("音量 127 -> 100%", s2["volume_pct"] == 100, str(s2))
+
+    # 5. 边界：音量超范围要夹紧
+    check("音量超范围夹紧", transport.summarize(0, "active", 999)["volume_pct"] == 100, "")
+    check("音量负值夹紧", transport.summarize(0, "active", -5)["volume_pct"] == 0, "")
+
+
 if __name__ == "__main__":
     for fn in (test_parse_kv, test_mac, test_devices, test_info, test_volume,
                test_sink, test_adapter_flags, test_edge, test_wp_config,
@@ -2039,7 +2115,7 @@ if __name__ == "__main__":
                test_inhibit_error_translation,
                test_panel_guard,
                test_dim_timeout_uses_audio, test_dim_timeout_not_dimmed,
-               test_avrcp_duration_is_microseconds):
+               test_avrcp_duration_is_microseconds, test_media_transport_codec):
         fn()
     print()
     if FAILED:

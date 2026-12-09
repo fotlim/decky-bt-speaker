@@ -42,6 +42,10 @@ export function QamSection({
  *
  * 视觉：左侧一条 2px 强调线 + 深色底，不用边框也不用圆角胶囊 ——
  * 这是 SteamOS 自己的列表项语言（选中/可点靠左侧色条指示）。
+ *
+ * `data-bt-row` 是给全局焦点样式用的标记（见 styles.ts）：
+ * 聚焦时底色切到 surfaceActive、左竖条变亮、右移 2px。
+ * 用 CSS 而不是内联样式，是因为内联样式拿不到「聚焦中」这个状态。
  */
 export function QamBtn({
   onClick, children, disabled = false,
@@ -50,6 +54,7 @@ export function QamBtn({
 }) {
   return (
     <Focusable
+      data-bt-row
       onActivate={() => { if (!disabled) onClick(); }}
       style={{
         display: "flex", alignItems: "center", justifyContent: "center", gap: 6,

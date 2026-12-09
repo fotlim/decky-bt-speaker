@@ -134,6 +134,7 @@ export function QamOptionRows({
         return (
           <Focusable
             key={o.key}
+            data-bt-row
             onActivate={() => { if (!disabled) onPick(o.key); }}
             style={{
               display: "flex", alignItems: "center", gap: 9,

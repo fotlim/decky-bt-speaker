@@ -37,10 +37,14 @@ import type { SpeakerStatus } from "./types";
 // （见 progress.ts），所以即使这里保守一点也不会「一跳一跳」。
 const FAST_MS = 2000;      // 有外部音源在播：要跟播放状态
 const IDLE_MS = 8000;      // 已连接但没有音源
-const HIDDEN_MS = 30000;   // 界面不可见
+// 界面不可见时**不轮询**（v3.9.0 起，原来还有一个 30 秒档）。
+// 见 `nextInterval()` 里的说明。
 
 let _state: SpeakerStatus | null = null;
 let _error: string | null = null;
+/** 错误的结构化信息（v3.9.0）：code 用于选「一键修复」按钮，raw 给排查用。 */
+let _errCode: string | undefined;
+let _errRaw: string | undefined;
 let _loading = true;
 let _subs = new Set<() => void>();
 let _timer: any = null;
@@ -51,9 +55,22 @@ let _wantRefresh = false;
 
 function emit() { _subs.forEach((f) => f()); }
 
-/** 按当前状态算出下次该等多久。 */
+/** 按当前状态算出下次该等多久。返回 Infinity 表示「不排下一次」。 */
 function nextInterval(): number {
-  if (!_visible) return HIDDEN_MS;
+  if (!_visible) {
+    // ⚠️ v3.9.0：面板不可见时**完全停止轮询**（原来是 30 秒一次）。
+    //
+    // 为什么敢停：
+    //   - 后端有独立的轮询者（静音自动断开、息屏会话维护都是后端事件驱动的
+    //     daemon 逻辑，不依赖前端 status() 调用）
+    //   - QAM 重新打开时 `acquireVisible()` 会立刻 `refresh(true)`，
+    //     不会看到过期数据
+    //
+    // 收益：QAM 收起后前端零唤醒。原来每 30 秒一次 status()，
+    // 每次会 fork 多个 bluetoothctl / busctl / wpctl 子进程 —— 在待机时
+    // 这是白白耗电，而且会打断系统的深度睡眠。
+    return Infinity;
+  }
   if (_state?.live) return FAST_MS;      // 有人在放歌，需要跟进度
   return IDLE_MS;                        // 空闲 / 已连接未播放
 }
@@ -72,9 +89,23 @@ async function refresh(force = false): Promise<void> {
     try {
       const r = await api.status();
       _state = r;
-      _error = r.ok ? null : (r.error || "unknown error");
+      if (r.ok) {
+        _error = null;
+        _errCode = undefined;
+        _errRaw = undefined;
+      } else {
+        _error = r.error || "unknown error";
+        // ⚠️ status() 本身不经过 BtError（它总是返回 ok/error 对象），
+        //    所以这里没有结构化 code —— 保留 undefined，前端就不会
+        //    硬给一个不存在的「修复」按钮。
+        _errCode = undefined;
+        _errRaw = undefined;
+      }
     } catch (e: any) {
       _error = e?.message || String(e);
+      // BtError 带 code/raw（见 backend.ts），普通 Error 没有
+      _errCode = typeof e?.code === "string" ? e.code : undefined;
+      _errRaw = typeof e?.raw === "string" ? e.raw : undefined;
     } finally {
       _loading = false;
       _inflight = null;
@@ -95,7 +126,11 @@ async function refresh(force = false): Promise<void> {
 function reschedule() {
   if (_timer) { clearTimeout(_timer); _timer = null; }
   if (_subs.size === 0) return;   // 没人订阅就不轮询
-  _timer = setTimeout(() => { refresh(); }, nextInterval());
+  const delay = nextInterval();
+  // ⚠️ v3.9.0：Infinity 表示「不排下一次」—— 面板不可见时彻底停掉。
+  //    不能用 `setTimeout(fn, Infinity)`，那在部分引擎里会被当成 0 立即执行。
+  if (!isFinite(delay)) return;
+  _timer = setTimeout(() => { refresh(); }, delay);
 }
 
 /**
@@ -139,7 +174,14 @@ export function stopPolling() {
   if (_timer) { clearTimeout(_timer); _timer = null; }
 }
 
-export function useSpeaker(): { state: SpeakerStatus | null; error: string | null; loading: boolean; refresh: () => void } {
+export function useSpeaker(): {
+  state: SpeakerStatus | null;
+  error: string | null;
+  errCode?: string;
+  errRaw?: string;
+  loading: boolean;
+  refresh: () => void;
+} {
   const [, force] = useState(0);
   useEffect(() => {
     const f = () => force((n) => n + 1);
@@ -167,7 +209,14 @@ export function useSpeaker(): { state: SpeakerStatus | null; error: string | nul
       }
     };
   }, []);
-  return { state: _state, error: _error, loading: _loading, refresh: () => { refresh(true); } };
+  return {
+    state: _state,
+    error: _error,
+    errCode: _errCode,
+    errRaw: _errRaw,
+    loading: _loading,
+    refresh: () => { refresh(true); },
+  };
 }
 
 /** 供 QAM 面板显式标记可见性（QAM 收起时 document.hidden 不一定变）。 */

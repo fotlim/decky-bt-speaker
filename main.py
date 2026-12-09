@@ -130,6 +130,13 @@ except Exception:
     bterr = None
     _BTERR_IMPORT_ERR = traceback.format_exc()
 
+try:
+    import transport  # type: ignore
+    _TRANSPORT_IMPORT_ERR = None
+except Exception:
+    transport = None
+    _TRANSPORT_IMPORT_ERR = traceback.format_exc()
+
 DEFAULT_SETTINGS = {
     "auto_start": True,        # 插件加载时自动进入「可被发现」
     "discoverable": True,      # 期望的可被发现状态（用于保活）
@@ -1056,16 +1063,98 @@ class Plugin:
         return None
 
     async def _read_codec(self):
-        """读当前编码器 profile。供 `status()` 并发调用。"""
-        codec = {"profile": "", "codec": "", "role": ""}
+        """读当前编码器 / 链路状态。供 `status()` 并发调用。
+
+        ⚠️⚠️ v3.9.0：优先走 `org.bluez.MediaTransport1`（transport.py）
+        -----------------------------------------------------------------
+        真机问题：`status.codec` 一直是空的，界面上看不到编码器。
+
+        根因：原来只读 `pactl list cards` 的 `Active Profile:`，而真机上那行是
+
+            Active Profile: audio-gateway
+
+        `audio-gateway` 是 PipeWire 对「A2DP 信源 或 HSP/HFP 网关」的笼统
+        称呼，既没有 `a2dp-sink` 也没有编码器名 —— `summarize_profile()`
+        认不出来，返回空字符串。
+
+        `MediaTransport1` 直接暴露 AVDTP 协商结果（Codec / State / Volume），
+        不依赖 PipeWire 怎么给 profile 起名，是更权威的来源。
+
+        保留 `pactl` 作为**兜底**：老版本 BlueZ 或 transport 对象还没建好时，
+        profile 名至少能给出「收发方向」这个信息。
+        """
+        codec = {"profile": "", "codec": "", "role": "", "state": ""}
+
+        # ---- 路径 1：MediaTransport1（权威）----
+        if transport is not None:
+            try:
+                t = await self._read_transport()
+                if t:
+                    codec.update({
+                        "codec": t.get("codec", ""),
+                        "codec_id": t.get("codec_id"),
+                        "state": t.get("state", ""),
+                        "active": t.get("active", False),
+                        "volume_pct": t.get("volume_pct"),
+                    })
+                    # role 从 profile 名推断，transport 本身不区分收发
+                    if t.get("active") or t.get("codec"):
+                        codec["role"] = "receive"
+            except Exception as e:  # noqa: BLE001
+                self._log("Failed to read MediaTransport1: %s" % e)
+
+        # ---- 路径 2：pactl profile（兜底 + 补 profile 名）----
         if self.foc is not None:
             try:
                 prof = await self.foc.get_active_profile()
                 if prof:
-                    codec = dict(focus.summarize_profile(prof), profile=prof)
+                    info = focus.summarize_profile(prof)
+                    codec["profile"] = prof
+                    # transport 没给出编码器时才用 profile 名兜底
+                    if not codec.get("codec"):
+                        codec["codec"] = info.get("codec", "")
+                    if not codec.get("role"):
+                        codec["role"] = info.get("role", "")
             except Exception as e:  # noqa: BLE001
                 self._log("Failed to read the codec: %s" % e)
         return codec
+
+    async def _read_transport(self):
+        """读第一个 MediaTransport1 对象的属性，返回 transport.summarize() 结果。
+
+        找不到 transport 对象时返回 None（没连设备 / 还没协商出流）。
+        """
+        if transport is None or bt is None:
+            return None
+        try:
+            rc, out = await bt.run_cmd(["busctl", "--system", "tree", "org.bluez"], timeout=6.0)
+        except Exception:  # noqa: BLE001
+            return None
+        if rc != 0:
+            return None
+        paths = transport.parse_transport_paths(out)
+        if not paths:
+            return None
+        path = paths[0]
+        codec_id = state = volume = None
+        # 三个属性各读一次。busctl 能一次读多个属性，但返回的签名不同、
+        # 没法合并解析，所以分开读；三个短命令加起来仍远低于一次 pw-dump。
+        for prop in ("Codec", "State", "Volume"):
+            try:
+                rc2, val = await bt.run_cmd(
+                    ["busctl", "--system", "get-property", "org.bluez", path,
+                     "org.bluez.MediaTransport1", prop], timeout=5.0)
+            except Exception:  # noqa: BLE001
+                continue
+            if rc2 != 0:
+                continue
+            if prop == "Codec":
+                codec_id = transport.parse_int(val, None)
+            elif prop == "State":
+                _, state = transport.parse_props(val)
+            elif prop == "Volume":
+                volume = transport.parse_int(val, None)
+        return transport.summarize(codec_id=codec_id, state=state or "", volume=volume)
 
     @_safe
     async def status(self):

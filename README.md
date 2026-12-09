@@ -5,7 +5,7 @@
 > **Turn your Steam Deck into a *usable* Bluetooth speaker and audio hub.**
 > Phones, tablets and PCs connect and play music straight out of the Deck's surprisingly good stereo speakers.
 
-[![Version](https://img.shields.io/badge/version-3.8.8-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.9.0-blue.svg)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![SteamOS](https://img.shields.io/badge/SteamOS-3.7%2B-1a9fff.svg)](https://store.steampowered.com/steamos)
 
@@ -454,7 +454,7 @@ python pack.py          # package the zip
 
 ## Version history
 
-See [CHANGELOG.md](CHANGELOG.md). Current **v3.8.8**.
+See [CHANGELOG.md](CHANGELOG.md). Current **v3.9.0**.
 
 | Version | Contents |
 |---|---|
@@ -520,6 +520,7 @@ See [CHANGELOG.md](CHANGELOG.md). Current **v3.8.8**.
 | 3.5.0 | **QAM first: the three settings people actually change no longer need a full-page detour** — codec preset, latency profile and auto-disconnect-after-silence moved into the QAM panel as native dropdowns and a debounced slider. The full page stays as the advanced console for scanning/pairing, AutoEQ import, diagnostics and logs, all of which need the width. Also added a one-tap "copy diagnostic report" in QAM, so reporting a problem no longer requires leaving the game |
 | 3.6.0 | **The QAM panel is paginated** — five tabs by intent (Play / Connect / Audio / Power / More) instead of one list that only grows. Playback, volume and gain on Play; discoverability, connected devices and A2DP negotiation on Connect; codec, latency and equalizer on Audio; screen-off and silence timeout on Power; one-time switches plus the diagnostics entry on More. Status pills and the version line stay visible on every tab. The tab bar is hand-written because `Tabs` from `@decky/ui` is built for the full page and four English labels overflow 415 px; it splits the width evenly so the bar does not shift when switching. The active tab is deliberately not persisted — QAM always opens on Play |
 | 3.7.0 | **Two QAM navigation bugs fixed, and a SteamOS-native visual pass** — choosing a codec or latency used to close the whole plugin panel (the native popup menu hands focus back and Steam falls back to dismissing the sidebar), so those are now inline option rows with no popup at all; scanning and pairing now happen inside the QAM panel instead of jumping to the full page; opening the full page closes the sidebar first so Back returns to the plugin rather than the main menu. Visually: 18 px pill corners became 3–4 px near-square ones, translucent white surfaces became opaque dark steps, the accent moved to Steam's blue, and both tab bars became text + a bottom indicator line |
+| 3.9.0 | **Less polling, four tabs instead of five, one-click fixes** — the panel stopped polling entirely while hidden (it used to run `status()` every 30 s, forking a dozen processes each time); the Power tab was split by *how often* you touch it rather than by feature, moving screen-off into a quick bar on the Play tab and silence-disconnect into More; BlueZ errors now come with a button that performs the fix they describe; and the codec name finally reads from `MediaTransport1` instead of a PipeWire profile label that just said `audio-gateway` |
 | 3.8.8 | **Track info and duration are separate questions** — the Play tab showed the title and artist while claiming underneath that the source device sent no track info, because the progress bar and that message shared one condition. A zero duration can mean "no metadata" or "metadata but no length" (AVRCP reports `0xFFFFFFFF` for unknown), and the two are now told apart |
 | 3.8.7 | **`0xFFFFFFFF` is AVRCP's "duration unknown" sentinel** — a three-minute track showed as 71:34 because the sentinel, read as microseconds, lands at 4,294 seconds, which slipped under the previous two-hour sanity threshold. Sentinel values are now matched exactly as the spec defines them instead of being inferred from a guessed bound |
 | 3.8.6 | **AVRCP reports duration in microseconds, not milliseconds** — the value was 1000× too large, so a track displayed as 712582:47. Position really is in milliseconds, which is a BlueZ inconsistency, and a test now pins that difference down |
@@ -556,7 +557,7 @@ MIT © 大肥鱼 (BigFatFish)
 > **把 Steam Deck 变成一台「好用的」蓝牙音箱与音频中枢。**
 > 手机、平板、电脑连上来就能放歌，声音从 Deck 那对素质不错的双喇叭出来。
 
-[![Version](https://img.shields.io/badge/version-3.8.8-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.9.0-blue.svg)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![SteamOS](https://img.shields.io/badge/SteamOS-3.7%2B-1a9fff.svg)](https://store.steampowered.com/steamos)
 
@@ -996,7 +997,7 @@ python pack.py          # 打包 zip
 
 ## 版本历史
 
-见 [CHANGELOG.md](CHANGELOG.md)。当前 **v3.8.8**。
+见 [CHANGELOG.md](CHANGELOG.md)。当前 **v3.9.0**。
 
 | 版本 | 内容 |
 |---|---|
@@ -1062,6 +1063,7 @@ python pack.py          # 打包 zip
 | 3.5.0 | **QAM 优先：三个真正常改的设置不用再跳全屏页** —— 编码器、延迟档位、静音断开搬进 QAM 面板，用原生下拉和防抖滑杆。全屏页保留为高级控制台（扫描配对、AutoEQ 导入、诊断、日志都需要宽度）。另在 QAM 加了「一键复制诊断报告」，报问题时不用离开游戏 |
 | 3.6.0 | **QAM 面板分页** —— 按使用意图分成 5 页（播放 / 连接 / 音质 / 电源 / 更多），不再是一条只会越堆越长的列表。播放页放曲目卡片、音量、增益；连接页放可发现、已连接设备、A2DP 协商；音质页放编码器、延迟、均衡器；电源页放息屏与静音断开；更多页放一次性开关和诊断入口。状态徽章和版本号在每页都可见。分页条是手写的，因为 `@decky/ui` 的 `Tabs` 是为全屏页设计的、4 个英文标签在 415px 里会溢出；均分宽度保证切换时整条不跳动。当前页刻意不持久化 —— 每次打开 QAM 都从播放页开始 |
 | 3.7.0 | **修两个 QAM 导航 bug，并按 SteamOS 语言重做视觉** —— 选编码器/延迟会关掉整个插件面板（原生弹出菜单交还焦点失败时，Steam 兜底收起侧栏），改成无弹出菜单的内联选项行；扫描配对从「跳全屏页」改为在 QAM 内完成；打开全屏页先收起侧栏，返回时回到插件而不是主菜单。视觉上：18px 胶囊圆角改为 3~4px 近方角，半透明白底改为不透明深色阶，强调色改用 Steam 的蓝，两处 Tab 条都改成「文字 + 底部指示线」 |
+| 3.9.0 | **少轮询、四个分页、一键修复** —— 面板收起后完全停止轮询（原来每 30 秒跑一次 `status()`，每次 fork 十几个进程）；「电源」页按**使用频率**而非功能类别拆分，息屏提到播放页快捷栏、静音断开移到「更多」；BlueZ 错误现在直接带一个执行修复的按钮；编码器名终于从 `MediaTransport1` 读取，而不是那个只写着 `audio-gateway` 的 PipeWire profile 标签 |
 | 3.8.8 | **曲目信息和时长是两个独立判断** —— 播放页显示曲名歌手，下面却写「对端设备未提供曲目信息」，因为进度条和那句提示共用一个条件。时长为 0 有两种含义：「没有元数据」和「有元数据但没有时长」（AVRCP 用 `0xFFFFFFFF` 表示未知），现在分开了 |
 | 3.8.7 | **`0xFFFFFFFF` 是 AVRCP 的「时长未知」哨兵值** —— 一首 3 分钟的歌显示成 71:34，因为哨兵值按微秒换算后是 4294 秒，正好落在上一版「超过 2 小时」的阈值之内。现在按规范精确匹配哨兵值，不再靠经验阈值猜 |
 | 3.8.6 | **AVRCP 的时长单位是微秒，不是毫秒** —— 数值放大了 1000 倍，所以显示成 712582:47。而 `Position` 确实是毫秒（BlueZ 的不一致），测试里专门锁住了这个差异 |

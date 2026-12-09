@@ -24,6 +24,12 @@ type Dict = Record<string, string>;
 const EN: Dict = {
   // 通用
   // v3.8.4：BlueZ / A2DP 错误翻译。原则：一条错误只给一个主行动。
+  // v3.9.0：错误条的一键修复。按钮文案用动词，不用「点击这里」。
+  "fix.unblock": "Unblock Bluetooth",
+  "fix.powerOn": "Turn Bluetooth on",
+  "fix.a2dp": "Repair the audio link",
+  "fix.repair": "Reset pairing",
+  "fix.details": "Details",
   "err.createSocket": "The phone refused the audio connection. On the phone, forget this Deck in Bluetooth settings, then pair it again.",
   "err.unknown": "The connection was dropped by the other device. Check that the phone has this Deck selected as its media audio output.",
   "err.notSupported": "The phone does not support the audio profile this Deck offers. Try the Stable preset under Audio.",
@@ -116,6 +122,11 @@ const EN: Dict = {
   "qam.copyingReport": "Copying…",
 
   // v3.6.0：QAM 分页
+  // v3.9.0：播放页快捷栏。用短标签 —— 415px 里两个按钮并排，长文案会截断。
+  "qam.dimShort": "Screen off",
+  "qam.wakeScreen": "Wake screen",
+  "qam.visibleShort": "Visible",
+  "qam.hiddenShort": "Hidden",
   "qam.tabPlay": "Play",
   "qam.tabAudio": "Audio",
   "qam.tabPower": "Power",
@@ -285,6 +296,12 @@ const EN: Dict = {
 
 const ZH: Dict = {
   // v3.8.4：BlueZ / A2DP 错误翻译。原则：一条错误只给一个主行动。
+    // v3.9.0：错误条的一键修复。按钮文案用动词，不用「点击这里」。
+  "fix.unblock": "解除蓝牙锁定",
+  "fix.powerOn": "打开蓝牙",
+  "fix.a2dp": "修复音频链路",
+  "fix.repair": "重置配对",
+  "fix.details": "技术细节",
   "err.createSocket": "手机拒绝了音频连接。请先在手机的蓝牙设置里「忘记」这台 Deck，再重新配对。",
   "err.unknown": "连接被对端中断。请确认手机已把本机设为媒体音频输出。",
   "err.notSupported": "手机不支持本机提供的音频协议。试试「音质」页的「稳定优先」。",
@@ -375,6 +392,11 @@ const ZH: Dict = {
   "qam.copyingReport": "正在生成…",
 
   // v3.6.0：QAM 分页
+    // v3.9.0：播放页快捷栏。用短标签 —— 415px 里两个按钮并排，长文案会截断。
+  "qam.dimShort": "息屏",
+  "qam.wakeScreen": "亮屏",
+  "qam.visibleShort": "可发现",
+  "qam.hiddenShort": "隐藏",
   "qam.tabPlay": "播放",
   "qam.tabAudio": "音质",
   "qam.tabPower": "电源",

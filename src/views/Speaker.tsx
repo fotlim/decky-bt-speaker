@@ -34,7 +34,8 @@ import { FaBluetooth, FaVolumeUp, FaVolumeMute } from "react-icons/fa";
 import { api } from "../backend";
 import { useSpeaker } from "../store";
 import { COLORS, RADIUS, SPACE, FONT, TONES } from "../theme";
-import { Pill, ErrorText, errMsg } from "../components";
+import { Pill, errMsg } from "../components";
+import { ErrorBar, fixForError } from "./qam/ErrorBar";
 import { t } from "../i18n";
 import { setDimmed as setDimState } from "../dimState";
 import { versionLabel } from "../version";
@@ -42,10 +43,10 @@ import { useSmoothPosition, fmtMs } from "../progress";
 import { QamTabs, type QamTabDef } from "./qam/QamTabs";
 import { QamDevices } from "./qam/QamDevices";
 import { QamAudio } from "./qam/QamAudio";
-import { QamPower } from "./qam/QamPower";
+import { QamQuickBar } from "./qam/QamQuickBar";
 import { QamMore } from "./qam/QamMore";
 
-type QamTab = "play" | "devices" | "audio" | "power" | "more";
+type QamTab = "play" | "devices" | "audio" | "more";
 
 /**
  * 音量调节按钮：只发指令不读状态，因此不存在同步问题。
@@ -71,7 +72,7 @@ function VolBtn({ onClick, label }: { onClick: () => void; label: string }) {
 }
 
 export function Speaker() {
-  const { state, error, refresh } = useSpeaker();
+  const { state, error, errCode, errRaw, refresh } = useSpeaker();
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState<QamTab>("play");
 
@@ -255,11 +256,20 @@ export function Speaker() {
   //    一并移除。所有功能都在 QAM 的 5 个分页里，不再有「跳到别处」的路径。
   //    这也顺带消灭了「返回时退回主面板」那类导航栈问题 —— 因为根本没有跳转。
 
+  // ⚠️ v3.9.0：分页从 5 个精简到 4 个。
+  //
+  // 原来「电源」页只有 104 行、两个控件，却占了一个导航格子 ——
+  // 在 415px 里每个格子只有 ~70px，标签被挤得很紧。
+  //
+  // 拆分依据是**使用频率**而不是功能类别：
+  //   - 息屏：每次当音箱用都会碰（核心场景就是关屏省电）→ 提到播放页快捷栏
+  //   - 静音断开：设一次就不动的配置项 → 移到「更多」页
+  //
+  // 收益：日常流程「连手机 → 放歌 → 关屏」全程零切页。
   const tabs: QamTabDef[] = [
     { key: "play", label: t("qam.tabPlay") },
     { key: "devices", label: t("qam.tabDevices"), badge: connected.length },
     { key: "audio", label: t("qam.tabAudio") },
-    { key: "power", label: t("qam.tabPower") },
     { key: "more", label: t("qam.tabMore") },
   ];
 
@@ -298,7 +308,29 @@ export function Speaker() {
         </div>
       </div>
 
-      {error && <ErrorText text={error} />}
+      {error && (
+        <ErrorBar
+          text={error}
+          raw={errRaw}
+          busy={busy}
+          fix={fixForError(errCode, {
+            // rfkill 锁死：先试解除，失败会在 act 里弹 toast
+            onUnblockRfkill: () => act(() => api.unblockRfkill()),
+            onPowerOn: () => act(() => api.setPower(true)),
+            // 编码器协商失败：让后端重推一次 A2DP
+            onFixA2dp: () => {
+              const mac = state?.connected?.[0]?.mac;
+              act(() => api.fixA2dp(mac), t("fix.a2dp"));
+            },
+            // 对端缓存了坏的服务记录：走 repair_device
+            onRepair: () => {
+              const mac = state?.connected?.[0]?.mac || state?.paired?.[0]?.mac;
+              if (!mac) return;
+              act(() => api.repairDevice(mac), t("fix.repair"));
+            },
+          })}
+        />
+      )}
 
       {/* ---- 分页条 ---- */}
       <QamTabs tabs={tabs} active={tab} onChange={(k) => setTab(k as QamTab)} />
@@ -307,12 +339,24 @@ export function Speaker() {
           ⚠️ 只在 state 就绪时渲染：各页都要读 adapter / settings，
           null 会让它们各自再写一遍判空。 */}
       {state && tab === "play" && (
-        <QamPlay
-          state={state}
-          smoothPos={smoothPos}
-          onMute={toggleMute}
-          act={act}
-        />
+        <>
+          {/* v3.9.0：息屏 + 可发现开关提到播放页顶部，日常流程零切页 */}
+          <QamQuickBar
+            screenAvailable={!!state.screen?.available}
+            dimmed={!!state.screen?.dimmed}
+            discoverable={!!ad?.discoverable}
+            powered={!!ad?.powered}
+            busy={busy}
+            onDim={enterDim}
+            onToggleDiscoverable={() => toggleDiscoverable(!ad?.discoverable)}
+          />
+          <QamPlay
+            state={state}
+            smoothPos={smoothPos}
+            onMute={toggleMute}
+            act={act}
+          />
+        </>
       )}
       {state && tab === "devices" && (
         <>
@@ -333,14 +377,6 @@ export function Speaker() {
       {state && tab === "audio" && (
         <QamAudio state={state} busy={busy} act={act} refresh={refresh} />
       )}
-      {state && tab === "power" && (
-        <QamPower
-          state={state}
-          enterDim={enterDim}
-          silenceDraft={silenceDraft}
-          onSilenceChange={scheduleSilence}
-        />
-      )}
       {state && tab === "more" && (
         <QamMore
           state={state}
@@ -348,6 +384,8 @@ export function Speaker() {
           refresh={refresh}
           copying={copying}
           onCopyReport={copyReport}
+          silenceDraft={silenceDraft}
+          onSilenceChange={scheduleSilence}
         />
       )}
 

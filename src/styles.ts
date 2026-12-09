@@ -51,6 +51,42 @@ const CSS = `
     transition: none !important;
   }
 }
+
+/* -------------------------------------------------------------------
+ * v3.9.0：统一的手柄焦点反馈
+ * -------------------------------------------------------------------
+ *
+ * 为什么用 CSS 而不是在每个组件里写内联样式？
+ * --------------------------------------------------
+ * 内联样式拿不到「聚焦中」这个状态 —— React 的 style 是静态的，
+ * 没有 :focus 的等价物。而 Steam 的手柄焦点最终会落在真实的 DOM
+ * 焦点上（Focusable 内部用 tabindex + focus），所以 :focus 伪类
+ * 能准确捕获，且不需要给每个组件加 state。
+ *
+ * 视觉设计（延续 SteamOS 硬朗风）：
+ *   - 左侧 2px 亮蓝竖条：手柄盲操时，视线只需扫左边一条线
+ *   - 底色切到 surfaceActive：比只换边框更容易在余光里看见
+ *   - 右移 2px：微弱的位移感，模拟「选中」的物理反馈
+ *
+ * 为什么右移是 2px 而不是更大：QAM 内容区只有 415px，
+ * 位移过大会让文字在边缘被裁掉。
+ *
+ * 为什么用 [data-bt-row] 而不是全局 :focus：
+ *    全局 :focus 会污染 Steam 自己的按钮（顶栏、返回箭头等），
+ *    造成风格不一致。只标记我们自己的行。
+ */
+[data-bt-row]:focus,
+[data-bt-row]:focus-visible {
+  outline: none;
+  background-color: #2a3644 !important;   /* COLORS.surfaceActive */
+  border-left-color: #1a9fff !important;  /* COLORS.accent */
+  transform: translateX(2px);
+  transition: background-color 0.12s ease, border-left-color 0.12s ease,
+              transform 0.12s ease;
+}
+[data-bt-row] {
+  transition: background-color 0.12s ease, transform 0.12s ease;
+}
 `;
 
 /** 注入全局样式（幂等）。应在插件加载时调用一次。 */

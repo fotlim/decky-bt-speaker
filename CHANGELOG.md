@@ -4,6 +4,113 @@
 
 ---
 
+## [3.9.0] - 2026-12-09
+
+**降低轮询开销 + 精简导航 + 一键修复**
+
+按五维度改进方案落地的第一批（P0 + 部分 P1）。
+
+### 1. 修复 `status.codec` 一直为空
+
+真机问题：界面上看不到当前编码器。
+
+**根因**：`focus.get_active_profile()` 读 `pactl list cards` 的
+`Active Profile:` 行，真机上是
+
+    Active Profile: audio-gateway
+
+`audio-gateway` 是 PipeWire 对「A2DP 信源 或 HSP/HFP 网关」的笼统称呼，
+既没有 `a2dp-sink` 也没有编码器名 —— `summarize_profile()` 认不出来。
+
+**修复**：新增 `transport.py`，从 `org.bluez.MediaTransport1` 读
+`Codec` / `State` / `Volume`。这条路由直接来自 BlueZ 的 AVDTP 协商结果，
+不依赖 PipeWire 怎么给 profile 起名。`pactl` 保留作兜底。
+
+顺带拿到两个有用信息：
+
+- `State == "active"` 是「音频链路真的在传流」的**权威判据**，
+  比 `pw-dump` 里找 `bluez_input` 节点轻得多（一次属性读取 vs
+  解析几十 KB JSON）
+- `Volume`（0-127）可以直接映射成 AVRCP 绝对音量百分比
+
+### 2. 面板不可见时**零轮询**
+
+原来 QAM 收起后仍每 30 秒跑一次 `status()`，每次 fork 十几个子进程
+（`bluetoothctl` / `busctl` / `wpctl` / `pactl`）—— 待机时纯属白耗电，
+还会打断系统深度睡眠。
+
+现在 `nextInterval()` 在不可见时返回 `Infinity`，`reschedule()` 直接
+不排下一次。QAM 重新打开时 `acquireVisible()` 会立刻 `refresh(true)`，
+不会看到过期数据。
+
+后端不受影响：静音自动断开、息屏会话维护都是后端事件驱动的，
+不依赖前端调 `status()`。
+
+### 3. 分页从 5 个精简到 4 个
+
+原来「电源」页只有 104 行、两个控件，却占一个导航格子 ——
+415px 里每格只有 ~70px，标签挤得很紧。
+
+**拆分依据是使用频率，不是功能类别**：
+
+| 控件 | 去哪 | 理由 |
+|---|---|---|
+| 息屏 | 播放页顶部快捷栏 | 每次当音箱用都会碰（核心场景就是关屏省电）|
+| 静音断开 | 「更多」页 | 设一次就不动的配置项 |
+
+新增 `QamQuickBar.tsx`：息屏 + 可发现开关并排，日常流程
+「连手机 → 放歌 → 关屏」全程零切页。
+
+### 4. 错误条绑定一键修复
+
+`bterr.py` 把错误翻译成人话后，用户还得自己切页找按钮。但错误码
+已经明确告诉了我们该调哪个 RPC —— 直接给按钮。
+
+新增 `ErrorBar.tsx`，覆盖：
+
+| 错误码 | 按钮 |
+|---|---|
+| `adapterOff` | 解除蓝牙锁定 / 打开蓝牙 |
+| `sepFailed` / `profileUnavailable` | 修复音频链路 |
+| `createSocket` / `refused` | 重置配对 |
+
+**故意不映射** `busy` / `timeout` / `pageTimeout` —— 这些本质是
+「等一等」，给个「重试」按钮只是把用户已经在做的事包层壳。
+
+技术细节（`org.bluez.Error.Failed` 原文）折叠在「技术细节」里，
+默认不显示。
+
+### 5. 统一手柄焦点反馈
+
+内联 style 拿不到「聚焦中」状态，所以统一焦点反馈走 CSS
+（`styles.ts` 注入）：
+
+- 左侧 2px 亮蓝竖条 —— 手柄盲操时视线只需扫左边一条线
+- 底色切到 `surfaceActive` —— 比只换边框更容易在余光里看见
+- 右移 2px —— 微弱位移感；**不能更大**，415px 里会让文字被裁
+
+限定在 `[data-bt-row]` 上，不污染 Steam 自己的按钮。
+
+### 测试
+
+新增 2 个测试：
+
+- `test_media_transport_codec`（编码器 ID 映射、路径解析、属性解析、
+  音量百分比换算与边界夹紧）
+- `test_one_click_fix_and_focus_style`（哪些码该给按钮、哪些**不该**、
+  焦点样式必须限定在 `data-bt-row`）
+
+八套测试全部通过，i18n 227 个 key 中英对齐。
+
+### 尚未做（需要真机）
+
+- **D-Bus 信号替代轮询**：方案已明确（订阅 BlueZ `PropertiesChanged`），
+  但需要真机确认信号格式与触发时机，Deck 离线暂未实施
+- 曲目主卡视觉重设计
+- 真机原始快照夹具（Golden Fixtures）
+
+---
+
 ## [3.8.8] - 2026-12-08
 
 **曲目信息与时长是两个独立判断**
