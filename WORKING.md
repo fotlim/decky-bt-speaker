@@ -468,6 +468,7 @@ feat!: drop the full page and put everything in the QAM panel (v3.8.3)
 | `tests_dbus.py` | 620 | D-Bus 线格式（字节级，141 项检查）|
 | `tests_fakebus.py` | 330 | 按规范造 D-Bus 消息字节（测试辅助，不进包）|
 | `tests_boot.py` | 250 | **真的启动一次**：`_main` + 全部 48 个 RPC |
+| `tests_power.py` | 280 | 睡眠/唤醒四步链路、卸载资源释放、依赖缺失诊断 |
 | `tests_rpc.py` | 319 | RPC 冒烟 |
 | `tests_store.py` | 226 | 商店合规（plugin.json、文件名 ASCII 等） |
 | `tests_i18n.py` | 191 | 中英 key 对齐 + 无硬编码中文 |
@@ -970,7 +971,7 @@ pw-dump | grep -oE "bluez_input\.[0-9A-F_]+"
 
 | 版本 | 要点 |
 |---|---|
-| 3.9.0 | 零轮询、信号订阅、4 分页、一键修复、主卡重设计、EQ 曲线、拆 main.py |
+| 3.9.0 | 零轮询、信号订阅、4 分页、一键修复、主卡重设计、EQ 曲线、拆 main.py、十套测试 |
 | 3.8.8 | 5 个真机 bug（live 检测、时长单位、哨兵值、曲目判定、错误翻译） |
 | 3.8.3 | 删全屏页，全部并入 QAM；3 个预设 RPC 的 `KeyError` |
 | 3.8.2 | `wpctl status` 的 Video 区块被当成音频设备 |
