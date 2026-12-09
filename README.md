@@ -5,7 +5,7 @@
 > **Turn your Steam Deck into a *usable* Bluetooth speaker and audio hub.**
 > Phones, tablets and PCs connect and play music straight out of the Deck's surprisingly good stereo speakers.
 
-[![Version](https://img.shields.io/badge/version-3.9.0-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.9.4-blue.svg)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![SteamOS](https://img.shields.io/badge/SteamOS-3.7%2B-1a9fff.svg)](https://store.steampowered.com/steamos)
 
@@ -57,17 +57,12 @@ full-page UI to visit.
 |---|---|
 | ![Audio EN](docs/screenshots/03-qam-audio-en.jpg) | ![音质](docs/screenshots/03-qam-audio-zh.jpg) |
 
-**Power** — screen off, auto-disconnect after silence
+**More** — screen off, silence auto-disconnect, behavior switches, then
+collapsible audio / advanced / diagnostics
 
 | English | 简体中文 |
 |---|---|
-| ![Power EN](docs/screenshots/04-qam-power-en.jpg) | ![电源](docs/screenshots/04-qam-power-zh.jpg) |
-
-**More** — behavior switches, then collapsible audio / advanced / diagnostics
-
-| English | 简体中文 |
-|---|---|
-| ![More EN](docs/screenshots/05-qam-more-en.jpg) | ![更多](docs/screenshots/05-qam-more-zh.jpg) |
+| ![More EN](docs/screenshots/04-qam-more-en.jpg) | ![更多](docs/screenshots/04-qam-more-zh.jpg) |
 
 > Full list with descriptions: [docs/screenshots/README.md](docs/screenshots/README.md)
 
@@ -184,9 +179,6 @@ paginated into five tabs by intent, so nothing is more than one tap away:
 | **Play** | track card with progress, volume, gain |
 | **Connect** | discoverable switch, connected devices, A2DP negotiation |
 | **Audio** | codec preset, latency profile, equalizer preset |
-| **Power** | screen-off, auto-disconnect after silence |
-| **More** | auto-start / keep-alive / resume / multi-output, diagnostics, full-page entry |
-
 Status pills and the version line stay visible on every tab.
 
 The full page is the advanced console — scanning/pairing, AutoEQ import, the
@@ -557,7 +549,7 @@ MIT © 大肥鱼 (BigFatFish)
 > **把 Steam Deck 变成一台「好用的」蓝牙音箱与音频中枢。**
 > 手机、平板、电脑连上来就能放歌，声音从 Deck 那对素质不错的双喇叭出来。
 
-[![Version](https://img.shields.io/badge/version-3.9.0-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.9.4-blue.svg)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![SteamOS](https://img.shields.io/badge/SteamOS-3.7%2B-1a9fff.svg)](https://store.steampowered.com/steamos)
 
@@ -608,17 +600,11 @@ MIT © 大肥鱼 (BigFatFish)
 |---|---|
 | ![Audio EN](docs/screenshots/03-qam-audio-en.jpg) | ![音质](docs/screenshots/03-qam-audio-zh.jpg) |
 
-**电源** —— 息屏、静音后自动断开
+**更多** —— 息屏、静音后自动断开、行为开关，下面接音频优化 / 高级 / 诊断三个折叠组
 
 | English | 简体中文 |
 |---|---|
-| ![Power EN](docs/screenshots/04-qam-power-en.jpg) | ![电源](docs/screenshots/04-qam-power-zh.jpg) |
-
-**更多** —— 行为开关，下面接音频优化 / 高级 / 诊断三个折叠组
-
-| English | 简体中文 |
-|---|---|
-| ![More EN](docs/screenshots/05-qam-more-en.jpg) | ![更多](docs/screenshots/05-qam-more-zh.jpg) |
+| ![More EN](docs/screenshots/04-qam-more-en.jpg) | ![更多](docs/screenshots/04-qam-more-zh.jpg) |
 
 > 完整清单与说明：[docs/screenshots/README.md](docs/screenshots/README.md)
 

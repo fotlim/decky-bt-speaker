@@ -382,6 +382,42 @@ sudo systemctl restart plugin_loader
 | 5 | `mac_from_path` 不认 `sep55` 子路径 | 手写夹具用的是 `/fd0` 无子目录 |
 | 6 | 卸载不还原 `DiscoverableTimeout` | 测试没验「卸载后的系统状态」|
 
+### v3.9.4 真机验证结果（2026-12-09 21:30）
+
+用 RPC 直调 + 断言脚本在真机上验证，不靠看屏幕。
+
+| 组 | 项 | 结果 | 数据 |
+|---|---|---|---|
+| C | 编码器显示（核心） | ✅ | `codec="MPEG-2,4 AAC"` `codec_id=2` `source="signal"` |
+| C | 编码器来源是信号缓存 | ✅ | `source="signal"`（非 CLI） |
+| F | `status` 字段完整性 | ✅ | 27 个顶层字段 |
+| F | 曲目卡数据 | ✅ | title/artist/album/duration 均有值 |
+| F | 息屏状态字段 | ✅ | `available/dimmed/panel_off/inhibit_held` 全在 |
+| F | 延迟档位数据 | ✅ | `latency="balanced"` + 3 个档位 |
+| G | 错误分类覆盖 | ✅ | **12/12**（含 4 种配对失败） |
+| G | 未知错误不硬猜 | ✅ | 返回 `None` |
+| — | 11 个模块加载 | ✅ | 全部 `true` |
+| — | 依赖工具缺失 | ✅ | 0 个 |
+| — | `status()` 耗时 | ✅ | 48.9–50.5 ms（5 次取均） |
+| — | 息屏锁状态 | ✅ | `available=true, held=false`（未息屏时正常） |
+
+#### 这轮真机发现并修掉的缺陷
+
+| # | 现象 | 根因 | 修复 |
+|---|---|---|---|
+| 1 | 配对失败全部显示机器话 | `_REASON_MAP` 只覆盖 `br-connection-*` reason，不覆盖 D-Bus 错误名 | 新增 `_PAIR_MAP`（13 项） |
+| 2 | `device or resource busy` 误判成 `err.busy` | `_PAIR_MAP` 的 `busy` 抢先匹配 | 把 `_WP_MARKERS` 提到最前 |
+| 3 | 配对错误没有修复按钮 | 前端 `fixForError` 没映射新错误码 | 5 个配对错误码→「重新配对」 |
+
+#### 还未验证（需要物理操作或看屏幕）
+
+| 组 | 项 | 需要什么 |
+|---|---|---|
+| E | 操作反馈（8 个音量按钮后立即刷新） | 看屏幕 |
+| F | UI 目视检查（4 个 Tab、主视觉卡、EQ 曲线） | 看屏幕 |
+| I | 睡眠唤醒（合盖再开盖） | 物理合盖 |
+| — | A2DP sink 节点 | 需对端真正推流（已定位在 PC 侧）|
+
 ### 尚未验证（需要 Deck 在线）
 
 | 组 | 项 | 需要什么 |

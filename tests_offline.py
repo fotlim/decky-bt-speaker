@@ -2329,6 +2329,102 @@ def test_combine_conf_is_absent_when_disabled():
           "那段文本就是被写进配置目录的内容")
 
 
+def test_pairing_errors_are_classified():
+    """v3.9.4 真机缺陷：配对失败一个都认不出。
+
+    ## 真机验证发现
+
+    在 Deck 上直接调 `bterr.classify()`，10 个样本只认出 3 个：
+
+        create-socket  -> err.createSocket
+        profile        -> err.profileUnavailable
+        page-timeout   -> err.pageTimeout
+        auth-failed    -> None        ★
+        auth-canceled  -> None        ★
+        auth-rejected  -> None        ★
+        auth-timeout   -> None        ★
+        in-progress    -> None        ★
+        not-ready      -> None        ★
+
+    ## 根因
+
+    `_REASON_MAP` 只覆盖 `br-connection-*` 这类 **reason 字符串**：
+
+        Failed to connect: org.bluez.Error.Failed br-connection-create-socket
+                                              ^^^^^^^^^^^^^^^^^^^^^^^ reason
+
+    但配对失败返回的是 **D-Bus 错误名**，没有 reason：
+
+        Failed to pair: org.bluez.Error.AuthenticationFailed
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ D-Bus 错误名
+
+    这四种是用户最常遇到的配对失败（配对码错、手机上点了取消、
+    超时），全部返回 None —— 用户看到的就是一串机器话。
+
+    ## 教训
+
+    **连接失败有 reason，配对失败没有。两条路径都要覆盖。**
+    只测试了一条路径的覆盖率，就会以为「错误分类已经完善了」。
+    """
+    print("\n配对错误分类")
+
+    import bterr
+
+    # ---- 1. 连接失败（reason 形式）----
+    connect_cases = [
+        ("br-connection-create-socket", "err.createSocket"),
+        ("br-connection-profile-unavailable", "err.profileUnavailable"),
+        ("br-connection-page-timeout", "err.pageTimeout"),
+        ("br-connection-adapter-not-powered", "err.adapterOff"),
+        ("br-connection-refused", "err.refused"),
+        ("br-connection-busy", "err.busy"),
+        ("br-connection-timeout", "err.timeout"),
+        ("br-connection-unknown", "err.unknown"),
+    ]
+    for reason, want in connect_cases:
+        got = bterr.classify("Failed to connect: org.bluez.Error.Failed " + reason)
+        check("连接：" + reason, got == want, "期望 %s，实际 %s" % (want, got))
+
+    # ---- 2. 配对失败（D-Bus 错误名形式）—— 这就是真机缺陷 ----
+    pair_cases = [
+        ("org.bluez.Error.AuthenticationFailed", "err.authFailed"),
+        ("org.bluez.Error.AuthenticationCanceled", "err.authCanceled"),
+        ("org.bluez.Error.AuthenticationRejected", "err.authRejected"),
+        ("org.bluez.Error.AuthenticationTimeout", "err.authTimeout"),
+        ("org.bluez.Error.AlreadyExists", "err.alreadyPaired"),
+        ("org.bluez.Error.InProgress", "err.inProgress"),
+        ("org.bluez.Error.NotReady", "err.notReady"),
+        ("org.bluez.Error.NotSupported", "err.notSupported"),
+        ("org.bluez.Error.NotPermitted", "err.notPermitted"),
+        ("org.bluez.Error.NotAuthorized", "err.notAuthorized"),
+        ("org.bluez.Error.InvalidArguments", "err.invalidArgs"),
+        ("org.bluez.Error.DoesNotExist", "err.doesNotExist"),
+    ]
+    for err, want in pair_cases:
+        got = bterr.classify("Failed to pair: " + err)
+        check("配对：" + err.split(".")[-1], got == want,
+              "期望 %s，实际 %s" % (want, got))
+
+    # ---- 3. 不认识的不要硬猜（设计原则 3）----
+    check("未知错误返回 None",
+          bterr.classify("something totally unknown") is None, "")
+    check("空串返回 None", bterr.classify("") is None, "")
+    check("None 返回 None", bterr.classify(None) is None, "")
+
+    # ---- 4. 每个 key 都必须有 i18n 文案（否则用户看到 key 本身）----
+    src = io.open("src/i18n.ts", encoding="utf-8").read()
+    all_keys = set(__import__("re").findall(r'"(err\.[A-Za-z]+)"', src))
+    used = set(bterr._REASON_MAP.values()) | set(bterr._PAIR_MAP.values())
+    used |= {"err.sepFailed", "err.audioBusy", "err.noProfile"}
+    missing = sorted(used - all_keys)
+    check("分类器引用的每个 key 都有文案",
+          not missing, "缺失：%s" % missing)
+
+    # ---- 5. 反向：i18n 里不应有孤儿 err.* key ----
+    orphan = sorted(all_keys - used)
+    check("i18n 里没有孤儿 err.* key", not orphan, "孤儿：%s" % orphan)
+
+
 if __name__ == "__main__":
     for fn in (test_parse_kv, test_mac, test_devices, test_info, test_volume,
                test_sink, test_adapter_flags, test_edge, test_wp_config,
@@ -2344,7 +2440,8 @@ if __name__ == "__main__":
                test_avrcp_duration_is_microseconds, test_media_transport_codec,
                test_eq_curve_data,
                test_transport_summarize_boundaries,
-               test_combine_conf_is_absent_when_disabled):
+               test_combine_conf_is_absent_when_disabled,
+               test_pairing_errors_are_classified):
         fn()
     print()
     if FAILED:

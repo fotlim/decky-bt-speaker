@@ -9,7 +9,7 @@ are pixelated.
 
 ---
 
-## QAM panel — five tabs / QAM 面板 —— 5 个分页
+## QAM panel — four tabs / QAM 面板 —— 4 个分页
 
 The panel is split by **intent**, not by control size: you look for things
 by what you want to do ("I want to save power" → Power), not by what widget
@@ -73,29 +73,13 @@ Codec preset, latency profile, equalizer presets, AutoEQ import (collapsed).
 > 这两张里每个选项都带描述，把延迟档位挤到了屏幕外。
 > v3.8.1 改成只有选中项显示描述，所有选项一眼可见。
 
-### Power / 电源
-
-| English | 简体中文 |
-|---|---|
-| ![](04-qam-power-en.jpg) | ![](04-qam-power-zh.jpg) |
-
-Screen off while audio keeps playing, and auto-disconnect after silence.
-
-> The section heading and the button both said "Turn off screen (keep
-> playing)" — a duplicate-title bug, fixed in v3.8.1.
-
-息屏但音频继续播放，以及静音后自动断开。
-
-> 标题和按钮文字重复了同一句「息屏当音箱（继续播放）」——
-> 重复标题的 bug，v3.8.1 已修。
-
 ### More / 更多
 
 | English | 简体中文 |
 |---|---|
-| ![](05-qam-more-en.jpg) | ![](05-qam-more-zh.jpg) |
+| ![](04-qam-more-en.jpg) | ![](04-qam-more-zh.jpg) |
 
-Behavior switches stay visible; audio optimization, advanced settings and
+Screen off, silence auto-disconnect and behavior switches stay visible;
 diagnostics are collapsible groups.
 
 > v3.8.1 added a one-line summary under each collapsed group, so you can

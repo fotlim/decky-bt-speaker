@@ -75,6 +75,19 @@ export function fixForError(
       return null;
     case "createSocket":
     case "refused":
+    // ⚠️ v3.9.4：配对失败也走「重新配对」。
+    //
+    // 这些错误码之前压根不会出现（后端认不出），
+    // 现在能认出了，就必须给对应的修复入口 ——
+    // 否则用户看到「配对码不匹配」这句话，却不知道怎么办。
+    //
+    // `alreadyPaired` 也归这里：它意味着记录不一致，
+    // 重新配对比「直接连接」更可靠。
+    case "authFailed":
+    case "authCanceled":
+    case "authRejected":
+    case "authTimeout":
+    case "alreadyPaired":
       if (handlers.onRepair) {
         return { labelKey: "fix.repair", run: handlers.onRepair };
       }

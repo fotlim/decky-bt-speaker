@@ -42,6 +42,38 @@ _REASON_MAP = {
     "br-connection-adapter-not-powered": "err.adapterOff",
 }
 
+# ⚠️ v3.9.4 真机缺陷：配对失败一个都认不出
+# ------------------------------------------------------------------
+# 真机验证发现，`_REASON_MAP` 只覆盖 `br-connection-*` 这类
+# **reason 字符串**，而配对失败返回的是 **D-Bus 错误名**：
+#
+#     Failed to pair: org.bluez.Error.AuthenticationFailed
+#     Failed to pair: org.bluez.Error.AuthenticationCanceled
+#     Failed to pair: org.bluez.Error.AuthenticationRejected
+#     Failed to pair: org.bluez.Error.AuthenticationTimeout
+#
+# 这四种是用户最常遇到的配对失败（配对码错、手机上点了取消、
+# 超时），全部返回 None —— 用户看到的就是一串机器话。
+#
+# 这是一个典型的「只覆盖了一条路径」的缺陷：
+# 连接失败有 reason，配对失败没有。两条路径都要覆盖。
+_PAIR_MAP = {
+    "authenticationfailed": "err.authFailed",
+    "authenticationcanceled": "err.authCanceled",
+    "authenticationrejected": "err.authRejected",
+    "authenticationtimeout": "err.authTimeout",
+    "alreadyexists": "err.alreadyPaired",
+    "inprogress": "err.inProgress",
+    "notready": "err.notReady",
+    "notavailable": "err.notAvailable",
+    "notsupported": "err.notSupported",
+    "notpermitted": "err.notPermitted",
+    "notauthorized": "err.notAuthorized",
+    "invalidarguments": "err.invalidArgs",
+    "doesnotexist": "err.doesNotExist",
+    "busy": "err.busy",
+}
+
 # A2DP 编码器协商失败（不在 reason 里，是 bluetoothd 的日志文本）
 _SEP_MARKERS = ("unable to select sep", "not compatible", "no matching sep")
 
@@ -65,6 +97,31 @@ def classify(error_text):
     if not low:
         return None
 
+    # 0. 先匹配 WirePlumber / PipeWire 的特定短语
+    #
+    # ⚠️ 顺序很重要：`device or resource busy` 必须在 D-Bus 错误名
+    # `Busy` 之前判断。两者都含 "busy"，但含义完全不同：
+    #
+    #     a2dp-source profile connect failed: Device or resource busy
+    #         -> 音频服务被占，需要重启 WirePlumber
+    #     Failed to connect: org.bluez.Error.Busy
+    #         -> 蓝牙层忙，等一下就好
+    #
+    # 混了会给用户错误的处置建议。
+    for marker, key in _WP_MARKERS:
+        if marker in low:
+            return key
+
+    # 1. 再匹配 D-Bus 错误名（配对失败走这条，它们**没有** reason）
+    #
+    # ⚠️ 顺序：必须在 reason 之前。因为 `org.bluez.Error.Busy`
+    # 和 reason `br-connection-busy` 都含 "busy"，但两者处置相同，
+    # 不会冲突。而 `AuthenticationFailed` 不含任何 reason 子串，
+    # 放在后面就永远轮不到它。
+    for err_name in sorted(_PAIR_MAP, key=len, reverse=True):
+        if err_name in low:
+            return _PAIR_MAP[err_name]
+
     # 1. 精确匹配 BlueZ reason（最长优先，避免 create-socket 被 unknown 抢）
     for reason in sorted(_REASON_MAP, key=len, reverse=True):
         if reason in low:
@@ -74,11 +131,6 @@ def classify(error_text):
     for marker in _SEP_MARKERS:
         if marker in low:
             return "err.sepFailed"
-
-    # 3. WirePlumber / PipeWire
-    for marker, key in _WP_MARKERS:
-        if marker in low:
-            return key
 
     return None
 
