@@ -1023,6 +1023,74 @@ def test_codec_cache_fallback_boundaries():
     check("clear 后 available 为假", c6.available() is False, "")
 
 
+def test_signal_cache_invalidation_points():
+    """v3.9.0：这些操作之后必须清空信号缓存。
+
+    ## 为什么
+
+    `btcache` 是**增量**更新的：它只知道「收到过什么信号」。
+    但下面这些操作会让 BlueZ 侧状态**整体重建**，而我们收不到
+    「全部重置」的信号：
+
+    - `restart_agent`：配对 agent 重启，设备可能重新连接
+    - `pair_device` / `pair_device_full`：新设备接入
+    - `forget_device`：设备被删除
+    - `repair_device` / `fix_a2dp`：强制断开重连
+    - `disconnect_all`：全部断开
+    - **睡眠唤醒**：设备可能已掉线，而睡眠期间线程被冻结收不到信号
+
+    不清缓存的后果：`connected_macs()` 返回已经不存在的设备，
+    `_read_codec` 去查一个不存在的 transport 拿到空值 ——
+    表现为「明明断了，界面还显示连着」。
+
+    ## 为什么清空而不是重建 watcher
+
+    重建要断线重连（约 10ms + 重新 AddMatch），清缓存是 O(1)。
+    下一个信号到达时会自动重新填充。清空后 `available()` 变 False，
+    各读取路径自动退回 CLI 兜底 —— 这正是要的行为：
+    **状态不确定时用权威来源，而不是用脏缓存。**
+    """
+    import io as _io
+
+    main_src = _io.open("main.py", encoding="utf-8").read()
+    mixin_src = _io.open("rpc_mixins.py", encoding="utf-8").read()
+
+    # 1. 方法存在
+    check("定义了 _invalidate_signal_cache",
+          "def _invalidate_signal_cache" in main_src, "")
+
+    # 2. 所有会重建状态的操作都要清
+    for rpc, reason in (
+        ("restart_agent", "agent restarted"),
+        ("disconnect_all", "all devices disconnected"),
+        ("fix_a2dp", "A2DP repaired"),
+        ("repair_device", "device repaired"),
+        ("forget_device", "device forgotten"),
+        ("pair_device", "device paired"),
+    ):
+        check("%s 清缓存" % rpc,
+              '_invalidate_signal_cache("%s")' % reason in mixin_src,
+              "")
+
+    # 3. 睡眠唤醒要清（设备可能已掉线）
+    check("唤醒后清缓存",
+          '_invalidate_signal_cache("resumed from sleep")' in main_src, "")
+
+    # 4. 卸载时清（已在 _unload 里）
+    check("卸载时清缓存", "signal_cache.clear()" in main_src, "")
+
+    # 5. 清缓存后 available 必须为假（否则调用方会信任空缓存）
+    import btcache
+    c = btcache.StateCache()
+    btcache.route_signal(c, "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF", "",
+                         "PropertiesChanged",
+                         ["org.bluez.Device1", {"Connected": True}, []])
+    check("清之前 available 为真", c.available() is True, "")
+    c.clear()
+    check("清之后 available 为假", c.available() is False, "")
+    check("清之后 connected 为空", c.connected_macs() == [], "")
+
+
 def main():
     for fn in (test_dbus_writer_alignment,
                test_dbus_signature_and_string_roundtrip,
@@ -1048,7 +1116,8 @@ def main():
                test_signal_wire_format_end_to_end,
                test_signal_watcher_does_not_desync,
                test_nested_signature_decoding,
-               test_codec_cache_fallback_boundaries):
+               test_codec_cache_fallback_boundaries,
+               test_signal_cache_invalidation_points):
         try:
             fn()
         except Exception as e:  # noqa: BLE001

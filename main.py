@@ -743,7 +743,14 @@ class Plugin(
         2. 再重启配对 agent（子进程被冻结过，很可能已失联）
         3. 然后恢复可发现（DiscoverableTimeout 在睡眠期间照常计时）
         4. 最后尝试重连睡前连着的设备
+
+        ⚠️ v3.9.0：开头先**清空信号缓存**。
+        睡眠期间设备可能已经掉线，而我们收不到那段信号（线程被冻结）。
+        不清的话 `connected_macs()` 会返回已经不存在的设备，
+        `_read_codec` 去查一个不存在的 transport 拿到空值 ——
+        表现为「明明断了，界面还显示连着」。
         """
+        self._invalidate_signal_cache("resumed from sleep")
         snap = self._pre_sleep or {}
         actions = []
         try:
@@ -1384,6 +1391,43 @@ class Plugin(
     # ------------------------------------------------------------------
 
 
+
+    def _invalidate_signal_cache(self, reason=""):
+        """清空信号缓存（v3.9.0）。
+
+        ## 为什么需要它
+
+        `btcache` 是**增量**更新的：它只知道「收到过什么信号」。
+        但下面这些操作会让 BlueZ 侧状态**整体重建**，而我们收不到
+        「全部重置」的信号：
+
+        - `restart_agent`：配对 agent 重启，设备可能重新连接
+        - `fix_a2dp` / `repair_device`：强制断开重连
+        - `disconnect_all`：全部断开
+        - BlueZ 服务重启（`systemctl restart bluetooth`）
+        - 睡眠唤醒：设备可能已经掉线
+
+        如果不清缓存，`connected_macs()` 会返回**已经不存在的设备**，
+        于是 `_read_codec` 去查一个不存在的 transport，拿到空值 ——
+        表现为「明明断了，界面还显示连着」。
+
+        ## 为什么不直接重建 watcher
+
+        重建 watcher 要断线重连（约 10ms + 重新 AddMatch）。
+        而清缓存是 O(1) 的，下一个信号到达时会自动重新填充。
+        所以只在**确实需要**时重建（如订阅线程已经死了）。
+
+        清空后 `available()` 变 False，各读取路径会自动退回 CLI 兜底 ——
+        这正是我们要的行为：状态不确定时用权威来源，而不是用脏缓存。
+        """
+        if self.signal_cache is None:
+            return
+        try:
+            self.signal_cache.clear()
+            if reason:
+                self._log("Signal cache invalidated (%s)" % reason)
+        except Exception as e:  # noqa: BLE001
+            self._log("Failed to invalidate the signal cache: %s" % e)
 
     async def _restart_pipewire(self):
         """重启用户级 PipeWire 让配置生效。

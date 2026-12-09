@@ -295,6 +295,7 @@ class RpcAdapterMixin:
 
     @_safe
     async def restart_agent(self):
+        self._invalidate_signal_cache("agent restarted")
         """重启配对 agent（配对卡住时的救命按钮）。"""
         await self.bz.stop_agent()
         await asyncio.sleep(0.3)
@@ -354,6 +355,7 @@ class RpcDeviceMixin:
 
     @_safe
     async def pair_device(self, mac):
+        self._invalidate_signal_cache("device paired")
         """主动向指定设备发起配对（用于手机侧发起失败时的反向配对）。"""
         if not bt.is_mac(mac):
             raise bt.BtError("Invalid device address: %s" % mac)
@@ -399,6 +401,7 @@ class RpcDeviceMixin:
 
     @_safe
     async def pair_device_full(self, mac):
+        self._invalidate_signal_cache("device paired")
         """一键配对：配对 + 信任 + 连接。"""
         if not bt.is_mac(mac):
             raise bt.BtError("Invalid device address: %s" % mac)
@@ -407,12 +410,14 @@ class RpcDeviceMixin:
 
     @_safe
     async def forget_device(self, mac):
+        self._invalidate_signal_cache("device forgotten")
         """彻底删除设备记录（含绑定密钥），用于解决配对码不正确。"""
         await self.bz.forget_device(mac)
         return {"ok": True}
 
     @_safe
     async def repair_device(self, mac):
+        self._invalidate_signal_cache("device repaired")
         """一键修复配对：清除旧密钥 → 重启 agent → 重新配对。
 
         用于「配对码 / 通行密钥不正确，无法配对」这种情况。
@@ -470,6 +475,7 @@ class RpcDeviceMixin:
 
     @_safe
     async def disconnect_all(self):
+        self._invalidate_signal_cache("all devices disconnected")
         """断开所有已连接设备。"""
         r = await self.bz.disconnect_all()
         return {"ok": True, **r}
@@ -493,6 +499,7 @@ class RpcDeviceMixin:
 
     @_safe
     async def fix_a2dp(self, mac=None):
+        self._invalidate_signal_cache("A2DP repaired")
         """强制把蓝牙卡切到 a2dp-sink profile。
 
         什么时候用？协商卡在 `off` 或掉到 HFP 通话 profile 时，
