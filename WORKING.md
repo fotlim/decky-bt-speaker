@@ -1025,6 +1025,51 @@ pw-dump | grep -oE "bluez_input\.[0-9A-F_]+"
 > 📋 **完整操作手册见 [`VERIFY_390.md`](VERIFY_390.md)** ——
 > 那里每一步都给了具体命令和预期输出，本节只是速查表。
 
+### 12.0 Deck 连不上时怎么找
+
+**Deck 的 IP 不固定。** 之前能连是因为 Windows 开了移动热点
+（`192.168.137.x`）；热点关掉后网段就变了。
+
+排查顺序：
+
+```powershell
+# 1. 本机在哪个网段
+Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' }
+
+# 2. 扫该网段
+1..254 | ForEach-Object -Parallel {
+  $ip = "10.42.0.$_"
+  if (Test-Connection $ip -Count 1 -Quiet -TimeoutSeconds 1 -ErrorAction SilentlyContinue) { $ip }
+} -ThrottleLimit 64
+
+# 3. Tailscale（如果 Deck 装了）
+tailscale status
+```
+
+**怎么确认是 Deck 而不是别的 Linux**：看 SSH banner。
+
+| 系统 | banner |
+|---|---|
+| SteamOS | `OpenSSH_9.x` + 无发行版后缀 |
+| Ubuntu | `OpenSSH_9.6p1 Ubuntu-3ubuntu13.20` |
+
+```powershell
+ssh-keyscan -T 5 <IP> 2>&1 | Select-Object -First 1
+```
+
+**2026-12-09 实测记录**：
+
+| 检查 | 结果 |
+|---|---|
+| 本机网段 | `10.42.0.44/24`（不是之前的 `192.168.137.x`） |
+| 网段内存活主机 | `10.42.0.1`（网关）、`10.42.0.44`（本机） |
+| `10.42.0.1` 是什么 | Ubuntu（banner 带 `Ubuntu-3ubuntu13.20`），**不是 Deck** |
+| Tailscale 设备 | `Retro-Mini-PC`（100.91.125.14，linux，非 Deck） |
+| 结论 | **Deck 不在任何当前可达网络上** |
+
+所以「Deck 离线」的真实原因不是关机，而是**网段变了**。
+下次要找它，先确认 Windows 移动热点是否开着。
+
 
 以下改动已通过八套测试（含 121 项 D-Bus 检查），但**未经真机验证**。
 Deck 上线后按此清单逐项确认：

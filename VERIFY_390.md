@@ -3,14 +3,48 @@
 > 每一步给**具体命令**和**预期输出**。Deck 上线后照着跑，
 > 不用现想「该怎么验」。全部通过才推送 + 发 Release。
 
-## 前置
+## 前置：先确认能连上 Deck
+
+⚠️ **Deck 的 IP 不是固定的。** 之前能连是因为 Windows 开了移动热点
+（`192.168.137.x`），热点关掉后网段就变了。
+
+**先找 IP**（在 Windows 上）：
+
+```powershell
+# 1. 看本机在哪个网段
+Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' }
+
+# 2. 扫那个网段（假设是 10.42.0.x）
+1..254 | ForEach-Object -Parallel {
+  $ip = "10.42.0.$_"
+  if (Test-Connection $ip -Count 1 -Quiet -TimeoutSeconds 1 -ErrorAction SilentlyContinue) { $ip }
+} -ThrottleLimit 64
+
+# 3. 或者看 Tailscale（如果 Deck 装了）
+tailscale status
+```
+
+**验证是不是 Deck**（SteamOS 的 SSH banner 是 `OpenSSH_9.x`，
+不是 Ubuntu 的 `Ubuntu-3ubuntu13`）：
+
+```powershell
+ssh-keyscan -T 5 <IP> 2>&1 | Select-Object -First 1
+```
+
+确认后：
 
 ```bash
 KEY=~/.ssh/id_ed25519
-DECK=deck@192.168.137.238
+DECK=deck@<IP>
 
 ssh -i $KEY -o IdentitiesOnly=yes -o BatchMode=yes $DECK
 ```
+
+> **2026-12-09 记录**：当天 Deck 最后可达于 `192.168.137.238`
+> （Windows 移动热点）。之后热点关闭，本机网段变为 `10.42.0.44/24`，
+> 该网段内只有网关 `10.42.0.1`（Ubuntu，不是 Deck）和本机。
+> Tailscale 里只有 `Retro-Mini-PC`（100.91.125.14，linux，非 Deck）。
+> **Deck 不在任何当前可达网络上。**
 
 Deck 上先确认基础环境：
 
