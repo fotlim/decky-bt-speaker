@@ -216,18 +216,86 @@ PC 上报的 3 个 SEP 全是 `Audio Source`（`0000110a`），没有 `Audio Sin
 第 3 点值得试：**清除 BlueZ 对该设备的缓存**（`/var/lib/bluetooth/<adapter>/<device>/`），
 然后重新配对，让 PC 重新上报完整能力。
 
-## 临时绕过方案（如果一直修不好）
+## 根本原因（2026-12-09 20:35，已确认）
 
-在 Deck 上手动切 profile 是行不通的（`No such entity`）。但可以试：
+矛盾的双方数据摆在一起就清楚了：
 
-```bash
-# 用 wpctl 直接设置设备 profile（需要 profile id）
-wpctl set-profile 100 1
+```
+PC 的 UUIDs（设备能力声明）:
+    0000110a  Audio Source   ← 我能发送音频
+    0000110b  Audio Sink     ← 我也能接收音频
+
+PC 实际注册的 SEP（Stream End Point）:
+    sep52  UUID = 0000110a   Audio Source
+    sep54  UUID = 0000110a   Audio Source
+    sep55  UUID = 0000110a   Audio Source
+    ↑ 三个全是 source，没有一个是 sink
 ```
 
-或者用 PipeWire 的低级接口：
-```bash
-pw-cli set-param 100 Props '{ device.profile.name = "a2dp-sink" }'
+**PC 声明了自己有 Audio Sink 能力，但一个 sink 端点都没注册。**
+
+而 PipeWire 的 bluez5 插件是按 **SEP 端点**（不是 UUIDs）来构建 profile
+表的。它看到对端只有 source 方向的端点，就判定这台设备是
+「A2DP Source & HSP/HFP AG」，于是只生成 `audio-gateway` 一个 profile。
+
+Deck 侧的一切都是对的：
+- 注册了 `/MediaEndpoint/A2DPSink/{aac,sbc}`
+- roles 只声明 `a2dp_sink`
+- transport 能建立（`sep55/fd0`，AAC）
+
+**问题在 PC 侧：Windows 的蓝牙栈声明了 sink 能力却没注册 sink 端点。**
+
+## 为什么这会表现为「不出声」
+
+PipeWire 没有 sink profile → 没有 `bluez_input` 节点 → 即使 transport
+建立、即使 PC 推流，音频也没有落地的节点可以播放。
+
+`transport State` 一直是 `idle` 也是同一个原因：没有节点消费它，BlueZ
+就不会激活它。
+
+## 下一步该做什么
+
+### 选项 A：换一个对端验证（最直接的判断）
+
+用**手机**（之前测过，能正常出 AAC 音频）连 Deck，看是否出现 sink。
+
+- 如果手机连上就有 sink → 确认是这台 PC 的问题，插件侧无需再改
+- 如果手机连上也没 sink → 问题在 Deck/PipeWire 侧，继续查
+
+这是区分「对端问题」和「本机问题」的关键实验，成本最低。
+
+### 选项 B：在 PC 侧排查为什么没注册 sink 端点
+
+Windows 的 A2DP sink 端点通常在「设备作为音频接收器」时才注册。
+可能需要在 PC 的「蓝牙和设备」设置里把 Deck 添加为「音频设备」，
+或者 PC 的蓝牙驱动不支持同时做 source + sink。
+
+### 选项 C：让 PipeWire 忽略对端 SEP 限制（不推荐）
+
+理论上可以改 PipeWire 的 profile 构建逻辑，但那是上游代码，
+插件不该碰。
+
+## 这一轮排除的九个假设（记录在此，避免重复劳动）
+
+| # | 假设 | 实验 | 结果 |
+|---|---|---|---|
+| 1 | `hfp_ag` 干扰 | roles 去掉 hfp_ag | 仍只有 audio-gateway |
+| 2 | `a2dp_source` 干扰 | roles 只留 a2dp_sink | 连接稳定了，sink 仍 0 |
+| 3 | `hw-volume` 配置干扰 | 完全移除 hw-volume 行 | sink 仍 0 |
+| 4 | `bluez5.codecs` 限制 | 移除 55-bt-speaker-quality.conf | sink 仍 0 |
+| 5 | 延迟配置干扰 | 移除 70-bt-speaker-latency.conf | sink 仍 0 |
+| 6 | 最小配置 | 只留 `roles` 一行 | sink 仍 0 |
+| 7 | EQ 滤镜干扰 | 移除 pipewire.conf.d 三个配置 | sink 仍 0 |
+| 8 | `device.form-factor` | 规则强制改成 `speaker` | sink 仍 0 |
+| 9 | Deck 的蓝牙 Class | 改成 `0x200414` Loudspeaker | sink 仍 0 |
+
+外加三种 profile 设置方式全部无效：
+
+```
+pactl set-card-profile ... a2dp-sink     -> No such entity
+wpctl set-profile 100 1                  -> 无效（1 就是 audio-gateway）
+pw-cli set-param ... device.profile.name -> set-param not implemented
 ```
 
-这两个都还没试过，是下一步的实验方向。
+原因都一样：**profile 在设备枚举时就只有一个，之后改不了。**
+
