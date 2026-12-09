@@ -469,6 +469,7 @@ feat!: drop the full page and put everything in the QAM panel (v3.8.3)
 | `tests_fakebus.py` | 330 | 按规范造 D-Bus 消息字节（测试辅助，不进包）|
 | `tests_boot.py` | 250 | **真的启动一次**：`_main` + 全部 48 个 RPC |
 | `tests_power.py` | 280 | 睡眠/唤醒四步链路、卸载资源释放、依赖缺失诊断 |
+| `tests_keepalive.py` | 290 | 可发现保活三状态、静音守卫两分支、v3.3.1 解耦回归 |
 | `tests_rpc.py` | 319 | RPC 冒烟 |
 | `tests_store.py` | 226 | 商店合规（plugin.json、文件名 ASCII 等） |
 | `tests_i18n.py` | 191 | 中英 key 对齐 + 无硬编码中文 |
@@ -825,6 +826,38 @@ AVDTP 里 `0x00` 就是 SBC —— 最常见的编码器。
 - `test_mixins_have_all_module_globals` 用 AST 静态比对
   「裸名字读取 − 导入 − 局部赋值 − 内建」
 
+#### 坑 26：测试自己的注释也会被当成代码
+
+写「解耦回归」测试时，我用了：
+
+```python
+check("静音守卫不在可发现分支内部", "continue" not in src)
+```
+
+结果**假警报** —— `continue` 确实在 `src` 里，但在**docstring** 里：
+那个 docstring 描述的正是 v3.3.1 修的那个 bug，原文写着
+`if not discoverable: continue`。
+
+同一类问题在这个项目里出现过多次：
+
+| 位置 | 被误判的内容 |
+|---|---|
+| 测试 `"scrollLeft" not in mq` | 注释里提到 scrollLeft |
+| 测试 `"from main import" not in src` | docstring 里的示例代码 |
+| 测试 `"["label"]" not in body` | 注释里的对比说明 |
+| 测试 `"continue" not in src` | docstring 里描述历史 bug |
+
+**共同教训**：对源码做**子串匹配**来验证代码行为，天然不可靠。
+三种解法（按可靠性递增）：
+
+1. 剥掉注释行（`ln.strip().startswith("#")`）—— 漏掉 docstring
+2. 用 AST 检查**节点**（`ast.Import` / `ast.Name`）—— 最可靠
+3. 剥掉 docstring 再 unparse（`_strip_docstring()`）—— 适合「检查代码里
+   有没有某个语句」
+
+**一个测试如果被自己的文档绊倒，比没有测试更糟** ——
+它会让人花时间去排查一个不存在的问题。
+
 ## 9. 已知问题
 
 ### 9.1 未修
@@ -971,7 +1004,7 @@ pw-dump | grep -oE "bluez_input\.[0-9A-F_]+"
 
 | 版本 | 要点 |
 |---|---|
-| 3.9.0 | 零轮询、信号订阅、4 分页、一键修复、主卡重设计、EQ 曲线、拆 main.py、十套测试 |
+| 3.9.0 | 零轮询、信号订阅、4 分页、一键修复、主卡重设计、EQ 曲线、拆 main.py、十一套测试 |
 | 3.8.8 | 5 个真机 bug（live 检测、时长单位、哨兵值、曲目判定、错误翻译） |
 | 3.8.3 | 删全屏页，全部并入 QAM；3 个预设 RPC 的 `KeyError` |
 | 3.8.2 | `wpctl status` 的 Video 区块被当成音频设备 |
