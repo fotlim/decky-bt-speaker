@@ -2421,6 +2421,77 @@ def test_end_to_end_signal_lifecycle():
           t.get("codec") is None, "codec=%r" % t.get("codec"))
 
 
+def test_qam_structure_is_four_tabs_only():
+    """v3.9.0：QAM 必须是 4 个 Tab，且没有残留的全屏页。
+
+    ## 为什么需要
+
+    v3.8.x 有一堆全屏页（设置、诊断、关于……），用户要在 QAM 和全屏页
+    之间来回跳。v3.9.0 把它们全并进 QAM 的 4 个 Tab：
+
+        播放 / 设备 / 音质 / 更多
+
+    这种「删东西」的重构最容易留下残渣：某个页面文件还在、某条 import
+    还指着它、某个 Tab 的渲染分支忘了删。这些都不会报错（没被渲染的
+    代码不会崩），只会让后来的人以为还有那个页面。
+
+    ## 断言口径
+
+    - `src/views/` 下只能有 QAM 容器和息屏遮罩
+    - `Speaker.tsx` 里的 Tab 类型正好是那 4 个
+    - 每个 Tab 都有对应的渲染分支
+    - 没有 `showModal` 式的全屏跳转
+    """
+    print("QAM 结构：4 个 Tab")
+
+    import os
+
+    # ---- 1. src/views/ 下不该有全屏页 ----
+    pages = sorted(f for f in os.listdir("src/views") if f.endswith(".tsx"))
+    allowed = {"Speaker.tsx", "DimOverlay.tsx"}
+    extra = set(pages) - allowed
+    check("src/views 下没有残留的全屏页",
+          not extra, "多出来: %s" % sorted(extra))
+    check("Speaker.tsx 还在（QAM 容器）", "Speaker.tsx" in pages, str(pages))
+
+    # ---- 2. Tab 类型正好是 4 个 ----
+    src = io.open("src/views/Speaker.tsx", encoding="utf-8").read()
+    import re as _re
+    m = _re.search(r'type QamTab\s*=\s*([^;]+);', src)
+    check("找到 QamTab 类型定义", m is not None, "")
+    if m:
+        keys = _re.findall(r'"([a-z]+)"', m.group(1))
+        check("Tab 正好 4 个", len(keys) == 4, str(keys))
+        check("Tab 是 play/devices/audio/more",
+              set(keys) == {"play", "devices", "audio", "more"}, str(keys))
+
+    # ---- 3. 每个 Tab 都有渲染分支 ----
+    for k in ("play", "devices", "audio", "more"):
+        check("有 %s 的渲染分支" % k,
+              'tab === "%s"' % k in src, "缺 tab === \"%s\"" % k)
+
+    # ---- 4. Tab 定义表里每项都在 ----
+    for k in ("play", "devices", "audio", "more"):
+        check("tabs 表里有 %s" % k,
+              'key: "%s"' % k in src, "")
+
+    # ---- 5. 没有全屏跳转 ----
+    #
+    # 全屏页靠 `showModal` / `navigation` 打开。QAM 内部不该有。
+    check("Speaker.tsx 里没有 showModal",
+          "showModal" not in src, "还有全屏跳转")
+    for f in pages:
+        body = io.open(os.path.join("src/views", f), encoding="utf-8").read()
+        code = "\n".join(ln for ln in body.splitlines()
+                         if not ln.strip().startswith(("//", "*", "/*")))
+        check("%s 没有 showModal" % f, "showModal" not in code, "")
+
+    # ---- 6. 4 个 Tab 的 i18n 文案都在 ----
+    i18n = io.open("src/i18n.ts", encoding="utf-8").read()
+    for key in ("qam.tabPlay", "qam.tabDevices", "qam.tabAudio", "qam.tabMore"):
+        check("i18n 有 %s" % key, key in i18n, "")
+
+
 def main():
     if not install_decky_stub():
         print("缺少 _decky_stub.py，无法导入 main")
@@ -2456,6 +2527,7 @@ def main():
                test_transport_attributes_are_seeded,
                test_clear_also_clears_seeded_values,
                test_end_to_end_signal_lifecycle,
+               test_qam_structure_is_four_tabs_only,
                test_match_rules_have_no_path_namespace):
         fn()
     print()
