@@ -2310,6 +2310,117 @@ def test_clear_also_clears_seeded_values():
           "新增的状态容器必须在 clear() 里清掉")
 
 
+def test_end_to_end_signal_lifecycle():
+    """v3.9.0：从连接到断开，整条数据流的端到端验证。
+
+    ## 为什么需要这一条
+
+    前面的测试都是**单点**验证：`seed_device()` 对不对、
+    `route_signal()` 对不对、`transport_for()` 对不对。
+
+    但真机上出问题的地方从来不是单点，而是**衔接**：
+
+    - 播种了 MAC，但没播 codec（信号只带变化的属性）
+    - codec 播了，但音量被播种的旧值覆盖
+    - 收到 `Codec: 0`（SBC）时用真假判断，当成「没有值」
+    - 断开后 `clear()` 漏清播种容器，留下脏数据
+
+    每一条单独看都「通过」，串起来就是错的。
+
+    ## 这个测试做什么
+
+    用**真实字节流**（`tests_fakebus.transport_signal`）走完整流程：
+
+        1. 启动播种（MAC）
+        2. 启动播种（transport: codec/state）
+        3. 手机开始播放 -> State=active 信号
+        4. 音量变化 -> 只带 Volume 的信号（codec 必须保留）
+        5. 编码器降级 -> Codec=0（SBC 边界值）
+        6. 断开 -> clear()
+
+    每一步都断言「零 fork 快路径的条件是否成立」——
+    那是这一版所有优化的落点。
+    """
+    print("端到端信号生命周期")
+
+    import btcache
+    import dbusmini
+    import btsignal
+    import tests_fakebus as _fb
+    import transport
+
+    MAC = "14:F6:D8:33:D4:42"
+    PATH = "/org/bluez/hci0/dev_14_F6_D8_33_D4_42/sep55/fd0"
+    c = btcache.StateCache()
+
+    # ---- 1. 播种 MAC ----
+    c.seed_device(MAC, connected=True, name="LIBERTYLIN")
+    check("1 播种后能查到已连设备", c.connected_macs() == [MAC], "")
+    check("1 播种不算收到信号（available 仍 False）",
+          c.available() is False, "")
+
+    # ---- 2. 播种 transport（真机值是 codec=2 AAC / state=idle）----
+    c.seed_transport(MAC, codec=2, state="idle")
+    t = c.transport_for(MAC)
+    check("2 播种后 codec=2", t.get("codec") == 2, str(t))
+    check("2 播种后 state=idle", t.get("state") == "idle", str(t))
+
+    # ---- 3. 手机开始播放：真实字节流 ----
+    raw = _fb.transport_signal(PATH, state="active", codec=2, volume=127)
+    msg = dbusmini._parse_message(raw[:16], raw[16:])
+    decoded = btsignal._decode_by_signature(msg.reader(), msg.signature)
+    routed = btcache.route_signal(c, msg.path, msg.interface, msg.member, decoded)
+    check("3 播放信号被路由", routed is True, "")
+    t = c.transport_for(MAC)
+    check("3 state 变成 active", t.get("state") == "active", str(t))
+    check("3 volume=127 进入缓存", t.get("volume") == 127, str(t))
+
+    info = transport.summarize(codec_id=t.get("codec"), state=t.get("state"),
+                               volume=t.get("volume"))
+    # 这一条是整个优化的落点：条件成立才走零 fork
+    check("3 零 fork 快路径条件成立",
+          t.get("codec") is not None and bool(info.get("codec")),
+          "codec=%r info=%r" % (t.get("codec"), info))
+    check("3 summarize 出 AAC",
+          info.get("codec") == "MPEG-2,4 AAC", str(info.get("codec")))
+    check("3 volume 127 -> 100%", info.get("volume_pct") == 100, str(info))
+
+    # ---- 4. 音量变化：信号只带 Volume，codec 必须保留 ----
+    btcache.route_signal(c, PATH, btcache.IFACE_PROPS, "PropertiesChanged",
+                         ["org.bluez.MediaTransport1", {"Volume": 64}, []])
+    t = c.transport_for(MAC)
+    check("4 音量更新为 64", t.get("volume") == 64, str(t))
+    check("4 codec 未被这次信号影响（仍 2）", t.get("codec") == 2, str(t))
+    check("4 state 未被这次信号影响（仍 active）",
+          t.get("state") == "active", str(t))
+    info = transport.summarize(codec_id=t.get("codec"), state=t.get("state"),
+                               volume=t.get("volume"))
+    check("4 64/127 -> 50%", info.get("volume_pct") == 50, str(info))
+
+    # ---- 5. 编码器降级为 SBC：codec=0 是合法值 ----
+    btcache.route_signal(c, PATH, btcache.IFACE_PROPS, "PropertiesChanged",
+                         ["org.bluez.MediaTransport1", {"Codec": 0}, []])
+    t = c.transport_for(MAC)
+    check("5 codec 变成 0", t.get("codec") == 0, str(t))
+    check("5 codec=0 不被当成「没有值」", "codec" in t and t["codec"] == 0, str(t))
+    info = transport.summarize(codec_id=t.get("codec"), state=t.get("state"),
+                               volume=t.get("volume"))
+    check("5 SBC 快路径条件仍成立",
+          t.get("codec") is not None and bool(info.get("codec")), str(info))
+    check("5 summarize 出 SBC", info.get("codec") == "SBC", str(info.get("codec")))
+
+    # ---- 6. 断开：clear 后不能有任何残留 ----
+    c.clear()
+    check("6 clear 后没有已连设备", c.connected_macs() == [], "")
+    check("6 clear 后 transport 为空",
+          c.transport_for(MAC) == {}, str(c.transport_for(MAC)))
+    check("6 clear 后 available 为 False", c.available() is False, "")
+    # 关键：清空后快路径必须**不**成立（否则会用空数据冒充有效值）
+    t = c.transport_for(MAC)
+    check("6 clear 后快路径条件不成立",
+          t.get("codec") is None, "codec=%r" % t.get("codec"))
+
+
 def main():
     if not install_decky_stub():
         print("缺少 _decky_stub.py，无法导入 main")
@@ -2344,6 +2455,7 @@ def main():
                test_signal_cache_is_seeded_on_startup,
                test_transport_attributes_are_seeded,
                test_clear_also_clears_seeded_values,
+               test_end_to_end_signal_lifecycle,
                test_match_rules_have_no_path_namespace):
         fn()
     print()
