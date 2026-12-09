@@ -323,9 +323,11 @@ _REASON_MAP = {
 
 | 文件 | 行数 | 职责 |
 |---|---|---|
-| `main.py` | 1157 | Plugin 类：生命周期、状态聚合、内部方法 |
-| `rpc_mixins.py` | 970 | 48 个 RPC，按领域分 5 个 mixin |
+| `main.py` | 1195 | Plugin 类：生命周期、状态聚合、内部方法 |
+| `rpc_mixins.py` | 985 | 48 个 RPC，按领域分 5 个 mixin |
 | `rpcbase.py` | 85 | `@_safe` 装饰器 + 错误包装（避免循环导入）|
+| `btcache.py` | 285 | BlueZ 信号驱动的状态快照（纯解析，可离线测）|
+| `btsignal.py` | 330 | 系统总线订阅线程（需真机验证）|
 | `transport.py` | 130 | MediaTransport1 读取（编码器/链路状态）|
 | `bterr.py` | 75 | BlueZ 错误码 → i18n key |
 | `bt.py` | 1151 | BlueZ 封装（bluetoothctl + busctl） |
@@ -356,6 +358,7 @@ _REASON_MAP = {
 | `src/views/qam/QamQuickBar.tsx` | 110 | 播放页快捷栏（息屏 + 可发现）|
 | `src/views/qam/ErrorBar.tsx` | 175 | 错误条 + 一键修复按钮 |
 | `src/views/qam/Marquee.tsx` | 90 | 长标题溢出才滚动 |
+| `src/views/qam/EqCurve.tsx` | 110 | EQ 预设迷你频响曲线（内联 SVG）|
 | `src/i18n.ts` | 547 | 中英文案（218 key） |
 | `src/views/Speaker.tsx` | 510 | QAM 主壳 + 播放页 |
 | `src/views/qam/QamMore.tsx` | 379 | 更多页（折叠组） |
@@ -703,7 +706,7 @@ systemd-run --user --collect --unit=<name> <command>
 | 问题 | 影响 | 状态 |
 |---|---|---|
 | 截图仍是 v3.8.0 拍的 | README 里 5 张图可见已修的 bug | 需真机重拍 |
-| D-Bus 信号替代轮询 | 仍是 2s/8s 轮询 | 方案已明确，需真机确认信号格式 |
+| BlueZ 信号订阅未真机验证 | 解析逻辑已测，连接逻辑未验 | 需 Deck 上线确认信号格式与触发时机 |
 
 ### 9.2 环境限制（非 bug）
 
@@ -842,7 +845,7 @@ pw-dump | grep -oE "bluez_input\.[0-9A-F_]+"
 
 | 版本 | 要点 |
 |---|---|
-| 3.9.0 | 零轮询、4 分页、一键修复、主卡重设计、拆 main.py |
+| 3.9.0 | 零轮询、信号订阅、4 分页、一键修复、主卡重设计、EQ 曲线、拆 main.py |
 | 3.8.8 | 5 个真机 bug（live 检测、时长单位、哨兵值、曲目判定、错误翻译） |
 | 3.8.3 | 删全屏页，全部并入 QAM；3 个预设 RPC 的 `KeyError` |
 | 3.8.2 | `wpctl status` 的 Video 区块被当成音频设备 |
@@ -855,6 +858,42 @@ pw-dump | grep -oE "bluez_input\.[0-9A-F_]+"
 | 3.4.1 | 息屏后自动亮回 |
 | 3.4.0 | 真关屏 + 防休眠 |
 | 3.3.2 | 商店合规清理 |
+
+---
+
+## 12. v3.9.0 待真机验证清单
+
+以下改动已通过八套测试（含 121 项 D-Bus 检查），但**未经真机验证**。
+Deck 上线后按此清单逐项确认：
+
+### 必须验证（改动影响核心路径）
+
+| # | 项目 | 怎么验 | 期望 |
+|---|---|---|---|
+| 1 | `main.py` 拆分无遗漏 | 面板五个分页逐个点开，每个 RPC 都能调 | 48 个 RPC 全部可用 |
+| 2 | 编码器显示 | 连设备放歌，看播放页顶部胶囊 | 显示 `SBC`/`AAC` 等，不再空白 |
+| 3 | 信号订阅是否生效 | 看日志 `BlueZ signal subscription started` | 出现该行；否则检查为何降级 |
+| 4 | 信号缓存读取编码器 | 日志应无 `Failed to read MediaTransport1` | 无该错误 |
+| 5 | 息屏无流放锁 | 息屏放歌→暂停→等 90 秒 | 日志出现 `releasing the sleep inhibitor` |
+| 6 | 操作后立即刷新 | 点音量 `+10%` | 数字**立刻**变化，不等 2 秒 |
+
+### 应该验证（UI 改动）
+
+| # | 项目 | 怎么验 |
+|---|---|---|
+| 7 | 4 个分页 | 顶部只有 播放/设备/音质/更多 |
+| 8 | 快捷栏 | 播放页顶部有「息屏」「可发现」两个按钮 |
+| 9 | 焦点竖条 | 手柄移动焦点，当前行左侧亮蓝竖条 + 底色变亮 |
+| 10 | 错误一键修复 | 制造一个 BlueZ 错误，看是否出现修复按钮 |
+| 11 | EQ 曲线 | 音质页选中任一 EQ 预设，应显示迷你曲线 |
+| 12 | 未知时长脉冲线 | 对端报 `0xFFFFFFFF` 时显示脉冲线 + 「时长未知」 |
+
+### 回滚方案
+
+若信号订阅出问题（如 CPU 反而更高、连接状态不同步）：
+把 `main.py` 里 `_main()` 中 `btsignal.SignalWatcher` 那段的
+`started = self.signal_watcher.start()` 改成 `started = False`，
+即退回纯轮询。其余功能不受影响。
 
 ---
 
