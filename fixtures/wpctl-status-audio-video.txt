@@ -1,0 +1,34 @@
+PipeWire 'pipewire-0' [1.6.8, deck@steamdeck, cookie:1234]
+ ├─ Clients:
+ │      31. WirePlumber
+ │      45. Steam
+ │
+ ├─ Devices:
+ │      36. Audio Coprocessor
+ │      51. LIBERTYLIN
+ │
+ ├─ Sinks:
+ │  *   70. Audio Coprocessor Speaker [vol: 0.63]
+ │      71. Audio Coprocessor Headphones [vol: 1.00]
+ │
+ ├─ Sources:
+ │      36. Audio Coprocessor Internal Microphone [vol: 1.00]
+ │
+ ├─ Filters:
+ │    - loopback-22806-15
+ │      37. alsa_loopback_stream.alsa_input.pci-0000_04_00.5-platform-acp5x_mach.0.HiFi__Internal_Mic__source [Stream/Input/Audio]
+ │  *   74. alsa_loopback_device.alsa_input.pci-0000_04_00.5-platform-acp5x_mach.0.HiFi__Internal_Mic__source [Audio/Source]
+ │    - filter-chain-14357-8
+ │      46. filter-chain-capture                                         [Stream/Input/Audio]
+ │      47. filter-chain-source                                          [Audio/Source]
+ │
+ └─ Streams:
+
+Video
+ ├─ Devices:
+ │      93. (null)
+ │
+ ├─ Sources:
+ │  *   93. (null)
+ │
+ └─ Streams:

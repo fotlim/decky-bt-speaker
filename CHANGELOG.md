@@ -91,14 +91,34 @@
 
 限定在 `[data-bt-row]` 上，不污染 Steam 自己的按钮。
 
+### 6. 真机原始快照夹具（Golden Fixtures）
+
+v3.8.1 ~ v3.8.8 有 5 个 bug 是「八套测试全绿但真机明显有问题」。
+共同原因是：**手写的假数据比真机简单，掩盖了格式差异**。
+
+新建 `fixtures/` 目录，存**未经修饰的原始输出**（含树线字符、
+`(null)` 占位符、异常字段值），测试直接读文件、不做清理：
+
+| 文件 | 锁住的 bug |
+|---|---|
+| `wpctl-status-audio-video.txt` | Video 区块的 gamescope 被当成音源（v3.8.2）|
+| `wpctl-status-idle.txt` | 空闲态不应报外部音源 |
+| `pactl-cards-audio-gateway.txt` | `audio-gateway` 不含 `a2dp-sink`（v3.9.0 根因）|
+| `busctl-tree-bluez.txt` | `/avrcp/player0` 与 `/fd0` 两种路径 |
+| `busctl-track-unknown-duration.txt` | `0xFFFFFFFF` 哨兵值（v3.8.7）|
+| `busctl-track-normal.txt` | 微秒换算正确（v3.8.6）|
+
+⚠️ 文件缺失时**报错而不是跳过** —— 跳过等于静默失去保护。
+
 ### 测试
 
-新增 2 个测试：
+新增 3 个测试：
 
 - `test_media_transport_codec`（编码器 ID 映射、路径解析、属性解析、
   音量百分比换算与边界夹紧）
 - `test_one_click_fix_and_focus_style`（哪些码该给按钮、哪些**不该**、
   焦点样式必须限定在 `data-bt-row`）
+- `test_golden_fixtures`（用真机原始输出锁住 5 个历史 bug）
 
 八套测试全部通过，i18n 227 个 key 中英对齐。
 
@@ -107,7 +127,6 @@
 - **D-Bus 信号替代轮询**：方案已明确（订阅 BlueZ `PropertiesChanged`），
   但需要真机确认信号格式与触发时机，Deck 离线暂未实施
 - 曲目主卡视觉重设计
-- 真机原始快照夹具（Golden Fixtures）
 
 ---
 

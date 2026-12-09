@@ -1,0 +1,11 @@
+/org/bluez
+├─ /org/bluez/hci0
+│ ├─ /org/bluez/hci0/dev_14_F6_D8_33_D4_42
+│ │ ├─ /org/bluez/hci0/dev_14_F6_D8_33_D4_42/avrcp
+│ │ │ └─ /org/bluez/hci0/dev_14_F6_D8_33_D4_42/avrcp/player0
+│ │ ├─ /org/bluez/hci0/dev_14_F6_D8_33_D4_42/sep1
+│ │ ├─ /org/bluez/hci0/dev_14_F6_D8_33_D4_42/sep2
+│ │ └─ /org/bluez/hci0/dev_14_F6_D8_33_D4_42/fd0
+│ ├─ /org/bluez/hci0/dev_9C_CD_42_99_51_2F
+│ └─ /org/bluez/hci0/dev_CC_42_10_8A_7D_42
+└─ /org/bluez/hci0

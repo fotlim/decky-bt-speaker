@@ -1,0 +1,21 @@
+PipeWire 'pipewire-0' [1.6.8, deck@steamdeck, cookie:1234]
+ ├─ Clients:
+ │      31. WirePlumber
+ │
+ ├─ Devices:
+ │      36. Audio Coprocessor
+ │
+ ├─ Sinks:
+ │  *   62. Audio Coprocessor Speaker [vol: 0.63]
+ │      63. Audio Coprocessor Headphones [vol: 1.00]
+ │
+ ├─ Sources:
+ │      64. Audio Coprocessor Internal Microphone [vol: 1.00]
+ │
+ └─ Streams:
+
+Video
+ ├─ Sources:
+ │  *   93. (null)
+ │
+ └─ Streams:

@@ -1,0 +1,20 @@
+Card #345
+	Name: bluez_card.14_F6_D8_33_D4_42
+	Driver: module-bluez5-device.c
+	Owner Module: n/a
+	Properties:
+		api.bluez5.address = "14:F6:D8:33:D4:42"
+		api.bluez5.codec = "sbc"
+		api.bluez5.profile = "audio-gateway"
+		device.description = "LIBERTYLIN"
+		device.string = "14:F6:D8:33:D4:42"
+		device.api = "bluez5"
+		bluez5.a2dp.ldac.quality = "auto"
+		bluez5.a2dp.aac.bitratemode = "0"
+	Profiles:
+		off: 关 (sinks: 0, sources: 0, priority: 0, available: yes)
+		audio-gateway: 音频网关 (A2DP 信源 或 HSP/HFP 网关) (sinks: 0, sources: 0, priority: 256, available: yes)
+	Active Profile: audio-gateway
+	Ports:
+		headset-output: 耳机 (type: Headset, priority: 0, latency offset: 0 usec, availability unknown)
+			Part of profile(s): audio-gateway

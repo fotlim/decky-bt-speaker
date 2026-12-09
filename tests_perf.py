@@ -1060,6 +1060,96 @@ def test_one_click_fix_and_focus_style():
         check("%s 有 data-bt-row" % f, "data-bt-row" in s, "")
 
 
+
+def test_golden_fixtures():
+    """v3.9.0：用真机原始输出锁住解析行为（Golden Fixtures）。
+
+    ## 为什么单独建这个测试
+
+    v3.8.1 ~ v3.8.8 有 5 个 bug 是「八套测试全绿但真机明显有问题」。
+    共同原因是：**手写的假数据比真机简单**，掩盖了格式差异。
+
+    例如 v3.8.2 那个「日志每 2 秒刷屏」的 bug —— 测试样本里只有一个
+    扁平的分节列表，而真机的 `wpctl status` 有 Audio **和** Video 两个
+    顶层区块，Video 里也有 `Sources:`（装的是 gamescope）。
+
+    这个测试读 `fixtures/` 下的**未经修饰的原始输出**，不做任何清理。
+
+    ⚠️ 文件缺失时**报错而不是跳过** —— 跳过等于静默失去保护。
+    """
+    import io as _io
+    import os as _os
+    import sys
+    sys.path.insert(0, ".")
+    import nodes
+    import metadata
+    import transport
+
+    def read(name):
+        p = _os.path.join("fixtures", name)
+        if not _os.path.exists(p):
+            raise AssertionError(
+                "夹具缺失：%s —— 不能用跳过掩盖（见 fixtures/README.md）" % p)
+        return _io.open(p, encoding="utf-8").read()
+
+    # ---- 1. wpctl status：Video 区块不能被当成音频设备 ----
+    real = read("wpctl-status-audio-video.txt")
+    p = nodes.parse_status(real)
+    check("真机样本：解析出 sink", len(p["sinks"]) >= 1, str(p["sinks"]))
+    check("真机样本：Video 的 gamescope 不进 sources",
+          all(s.get("id") != 93 for s in p["sources"]),
+          str([s.get("id") for s in p["sources"]]))
+    check("真机样本：filter-chain 不被当成外部音源",
+          nodes.find_bt_input(real) is None,
+          repr(nodes.find_bt_input(real)))
+    check("真机样本：has_external_source 为 False",
+          nodes.has_external_source(real) is False, "")
+
+    # ---- 2. 空闲态 ----
+    idle = read("wpctl-status-idle.txt")
+    check("空闲态：无外部音源", nodes.has_external_source(idle) is False, "")
+    check("空闲态：find_bt_input 为 None",
+          nodes.find_bt_input(idle) is None, "")
+
+    # ---- 3. pactl：audio-gateway 是 PipeWire 的笼统名字 ----
+    cards = read("pactl-cards-audio-gateway.txt")
+    check("真机卡片：Active Profile 是 audio-gateway",
+          "Active Profile: audio-gateway" in cards, "")
+    # 这正是 status.codec 为空的根因 —— 名字里没有 a2dp-sink
+    check("audio-gateway 不含 a2dp-sink 标记",
+          "a2dp-sink" not in "audio-gateway", "")
+
+    # ---- 4. busctl tree：/avrcp/player0 与 /fd0 两种路径都要认 ----
+    tree = read("busctl-tree-bluez.txt")
+    players = metadata.parse_player_paths(tree)
+    check("真机 tree：解析出 player0",
+          any(pth.endswith("/avrcp/player0") for pth in players), str(players))
+    fds = transport.parse_transport_paths(tree)
+    check("真机 tree：解析出 fd0",
+          any(pth.endswith("/fd0") for pth in fds), str(fds))
+    check("真机 tree：player0 不被当成 transport",
+          all("/player" not in x for x in fds), str(fds))
+
+    # ---- 5. AVRCP Track：0xFFFFFFFF 哨兵值 ----
+    bogus = read("busctl-track-unknown-duration.txt")
+    t = metadata.parse_track(bogus)
+    check("真机 Track：解出曲名", t and t["title"] == "HACK", str(t and t.get("title")))
+    check("真机 Track：哨兵值判为时长未知",
+          t and t["duration_ms"] == 0, str(t and t.get("duration_ms")))
+    check("真机 Track：哨兵值不显示假时长",
+          t and t["duration"] == "0:00", str(t and t.get("duration")))
+
+    # ---- 6. 正常时长样本要对 ----
+    normal = read("busctl-track-normal.txt")
+    t2 = metadata.parse_track(normal)
+    check("正常 Track：解出曲名", t2 and t2["title"] == "Grand Blue",
+          str(t2 and t2.get("title")))
+    check("正常 Track：213000000us -> 3:33",
+          t2 and t2["duration"] == "3:33", str(t2 and t2.get("duration")))
+    check("正常 Track：duration_ms 正确",
+          t2 and t2["duration_ms"] == 213000, str(t2 and t2.get("duration_ms")))
+
+
 def main():
     if not install_decky_stub():
         print("缺少 _decky_stub.py，无法导入 main")
@@ -1079,7 +1169,8 @@ def main():
                test_preset_rpcs_return_label_key_not_label,
                test_bluez_errors_are_translated,
                test_track_info_and_duration_are_separate_conditions,
-               test_one_click_fix_and_focus_style):
+               test_one_click_fix_and_focus_style,
+               test_golden_fixtures):
         fn()
     print()
     if FAILED:
