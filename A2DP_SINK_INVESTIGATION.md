@@ -746,3 +746,118 @@ sudo strace -f -p $(pgrep -f "wireplumber") -e trace=network,ioctl 2>&1 | grep -
 - 继续投入的收益不确定
 
 **建议在这里停下，把精力放到其他四个维度（资源、流畅度、UI、工程底座）。**
+
+---
+
+# 突破（2026-12-10 13:40）：A2DP sink 协商完全成功，但 roles 配置被忽略
+
+## 之前的结论又错了
+
+我曾写过「问题在 SteamOS/BlueZ 层，`a2dp-sink` profile 不激活」。
+用 `dbus-monitor` 抓到完整调用序列后，发现**协商完全成功**。
+
+## 完整调用序列（真机 dbus-monitor）
+
+```
+ClearConfiguration  /MediaEndpoint/A2DPSink/aac
+SelectConfiguration /MediaEndpoint/A2DPSink/aac
+SetConfiguration    /MediaEndpoint/A2DPSink/aac
+```
+
+`SetConfiguration` 的参数：
+
+```
+path: /org/bluez/hci0/dev_14_F6_D8_33_D4_42/sep55/fd0
+UUID: 0000110b-0000-1000-8000-00805f9b34fb    ← Audio Sink！正确
+Codec: 2 (AAC)
+Configuration: 80 00 84 83 e8 00
+State: idle
+Volume: 127
+```
+
+spa-bluez5 侧日志确认：
+
+```
+endpoint_select_configuration: /MediaEndpoint/A2DPSink/aac select conf 6
+endpoint_set_configuration: /MediaEndpoint/A2DPSink/aac codec:aac
+endpoint_set_configuration: validate conf channels:2
+transport_update_props: transport: UUID=0000110b, State=idle, Volume=127
+```
+
+**A2DP Sink 的 AVDTP 协商 100% 成功。** codec=AAC、channels=2、UUID=0000110b。
+
+## 但 transport 被释放了
+
+15 秒后：
+
+```
+spa_bt_transport_free: transport: free /org/bluez/hci0/dev_14_F6_D8_33_D4_42/sep55/fd0
+```
+
+期间**没有任何 `Acquire()` 调用**。PipeWire 建了 transport 对象，
+但没去真正获取它，所以没有 `bluez_input` 节点，没有 sink。
+
+## 根因：`bluez5.roles` 被忽略
+
+spa-bluez5 的调试日志里有一行关键提示：
+
+```
+adapter_update_props: adapter: unhandled key Roles
+```
+
+**`Roles` 这个 key 被忽略了。**
+
+而设备的 profile 掩码是：
+
+```
+spa_bt_device_check_profiles: device: profiles 0000018c connectable:00000008
+```
+
+解码 `0x18c`：
+
+| bit | profile |
+|---|---|
+| 0x4 | A2DP_DUPLEX |
+| 0x8 | HEADSET_HEAD_UNIT |
+| 0x80 | HFP_HF |
+| 0x100 | HFP_AG |
+
+**`A2DP_SINK`（0x1）根本没置位。** 系统用的是 `A2DP_DUPLEX`
+（双向），所以 profile 名是「A2DP Source & HSP/HFP AG」。
+
+## 为什么 roles 配置无效
+
+`libspa-bluez5.so` 里有这两个字符串：
+
+```
+bluez5.roles
+malformed bluez5.roles setting ignored
+```
+
+**格式不对就会被静默忽略。**
+
+我们写的是字符串：`bluez5.roles = "[ a2dp_sink ]"`，
+与系统 `bluez.conf` 的写法一致（已逐字节对比过）。
+
+但 `adapter_update_props` 仍报 `unhandled key Roles` ——
+说明这个属性**在这个 PipeWire 版本里不通过 `monitor.bluez.properties`
+传递**，或者传递时已经被转换成其他形式。
+
+## 下一步（没做完）
+
+最直接的验证：**用 `pactl` 直接切到 a2dp-sink profile**。
+但前提是 profile 列表里得先有它。
+
+另一个方向：查 `bluez5.enable-a2dp-duplex`。如果关掉 duplex，
+系统可能会改用单向 `a2dp_sink`。
+
+## 这一轮的方法论
+
+之前我用「改配置 → 看 profile 变不变」来推断，结论一直在踩空。
+
+这一次改用 **`dbus-monitor` 直接看协议层实际发生了什么**，
+立刻看到 `SetConfiguration` 成功 —— 于是「协议不支持」这个假设彻底崩了。
+
+> **当层层配置都看不出问题时，不要继续改配置 ——
+> 去看协议层实际发了什么包。** 配置是「应该发生什么」，
+> 协议是「实际发生了什么」。两者不一致时，后者才是事实。
