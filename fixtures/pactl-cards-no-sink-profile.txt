@@ -1,0 +1,34 @@
+Card #47
+	Name: bluez_card.14_F6_D8_33_D4_42
+	Driver: module-bluez5-device.c
+	Owner Module: n/a
+	Properties:
+		device.api = "bluez5"
+		device.bus = "bluetooth"
+		media.class = "Audio/Device"
+		device.name = "bluez_card.14_F6_D8_33_D4_42"
+		device.description = "LIBERTYLIN"
+		device.alias = "LIBERTYLIN"
+		device.vendor.id = "bluetooth:0006"
+		device.product.id = "0x0001"
+		device.form_factor = "unknown"
+		device.icon_name = "audio-card-bluetooth"
+		device.string = "14:F6:D8:33:D4:42"
+		api.bluez5.icon = "computer"
+		api.bluez5.path = "/org/bluez/hci0/dev_14_F6_D8_33_D4_42"
+		api.bluez5.address = "14:F6:D8:33:D4:42"
+		api.bluez5.device = "1"
+		api.bluez5.class = "0x2e410c"
+		api.bluez5.connection = "connected"
+		bluez5.profile = "off"
+		spa.object.id = "1"
+		factory.id = "15"
+		client.id = "52"
+		object.id = "47"
+		object.serial = "459"
+	Profiles:
+		off: 关 (sinks: 0, sources: 0, priority: 0, available: yes)
+		audio-gateway: 音频网关 (A2DP 信源 或 HSP/HFP 网关) (sinks: 0, sources: 0, priority: 256, available: yes)
+	Active Profile: audio-gateway
+	Ports:
+

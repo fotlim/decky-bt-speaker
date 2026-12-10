@@ -12,10 +12,24 @@ are pixelated.
 ## QAM panel — four tabs / QAM 面板 —— 4 个分页
 
 The panel is split by **intent**, not by control size: you look for things
-by what you want to do ("I want to save power" → Power), not by what widget
-it is.
+by what you want to do, not by what widget it is. Screen-off and mute-
+disconnect are low-frequency actions, so they live inside **More** instead
+of taking a tab of their own.
 
-面板按**使用意图**划分，而不是按控件形态：用户是按「我想省电」这样的
+面板按**使用意图**划分，而不是按控件形态。息屏和静音断开是低频操作，
+收在「更多」里，不单独占一个分页。
+
+> ⚠️ **截图与当前代码的差异（v3.9.8）**
+>
+> 下面的 JPG 截于 2026-12-08（v3.9.0）。之后的变化：
+>
+> - **v3.9.7**：设备页多了一种红色警示（「当前系统无法接收蓝牙音频」），
+>   用于 profile 列表里根本没有 `a2dp-sink` 的情况。之前这种情况会显示
+>   蓝色的「正在协商」（但它永远不会好）。
+> - **v3.9.8**：曲目卡不再显示「接收」当方向推不出时（之前写死报 `receive`）。
+>
+> 截图本身仍然准确反映了布局、配色、字号与分页结构 ——
+> 这些在 v3.9.0 之后没有变化。
 意图找东西的。
 
 ### Play / 播放

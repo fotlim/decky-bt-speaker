@@ -1250,6 +1250,46 @@ def test_golden_fixtures():
 
 
 
+
+    # ---- 5. v3.9.8 新增：no-sink-profile 场景的真机剪辑 ----
+    #
+    # 这些夹具截于 2026-12-10 真机（v3.9.8），对应的是
+    # 「设备连上但系统不创建 A2DP Sink profile」这个真实状态。
+    import a2dp as _a2dp
+
+    cards_raw = read("pactl-cards-no-sink-profile.txt")
+    parsed = _a2dp.parse_cards(cards_raw)
+    check("no-sink 夹具：解析出 1 张卡", len(parsed) == 1, str(parsed))
+    if parsed:
+        c = parsed[0]
+        check("no-sink 夹具：active 是 audio-gateway",
+              c.get("active") == "audio-gateway", c.get("active"))
+        check("no-sink 夹具：available 只有 off + audio-gateway",
+              c.get("available") == ["off", "audio-gateway"], str(c.get("available")))
+        # 这正是 v3.9.7 新增判定的依据
+        check("no-sink 夹具：列表里没有 a2dp-sink",
+              not any("a2dp-sink" in str(x).lower() for x in (c.get("available") or [])),
+              "有了就不该报 no-sink-profile")
+        check("no-sink 夹具：sink_ready 为 False",
+              _a2dp.sink_ready(c) is False, "")
+
+    # BlueZ 的真实报错文本
+    bt_err = read("bluez-a2dp-sink-connect-failed.txt")
+    check("BlueZ 夹具：报的是 Protocol not available",
+          "Protocol not available" in bt_err, bt_err[:60])
+    check("BlueZ 夹具：指名 a2dp-sink profile",
+          "a2dp-sink profile connect failed" in bt_err, "")
+
+    # Deck 侧确实支持 0000110b —— 所以不是能力问题
+    uuids = read("busctl-media1-supported-uuids.txt")
+    check("UUID 夹具：Deck 支持 Audio Sink (0000110b)",
+          "0000110b" in uuids, uuids.strip()[:60])
+
+    # 对端的 SEP 全是 Audio Source
+    seps = read("bluez-device-seps-source-only.txt")
+    check("SEP 夹具：对端三个 SEP",
+          len([x for x in seps.split() if x.startswith("sep")]) == 3, seps.split())
+
 def test_inhibit_released_when_idle():
     """v3.9.0：息屏期间无音频流要提前释放休眠抑制锁。
 

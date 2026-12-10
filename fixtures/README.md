@@ -80,3 +80,48 @@ busctl --system get-property org.bluez "$P" org.bluez.MediaPlayer1 Track \
 
 > 夹具文件里允许有 `#` 开头的说明行（标明是哪条命令的输出），
 > 测试解析前会剥掉。**但数据本身必须是真机原样，不能修饰。**
+
+---
+
+## v3.9.8 新增（2026-12-10 真机）
+
+这四个夹具对应「设备连上但系统不创建 A2DP Sink profile」
+这个真实状态（见 `A2DP_SINK_INVESTIGATION.md`）。
+
+| 文件 | 来源命令 | 用途 |
+|---|---|---|
+| `pactl-cards-no-sink-profile.txt` | `pactl list cards` | 卡只有 `off` + `audio-gateway`，无 `a2dp-sink` |
+| `bluez-a2dp-sink-connect-failed.txt` | `journalctl -u bluetooth` | BlueZ 的真实报错文本 |
+| `busctl-media1-supported-uuids.txt` | `busctl ... Media1 SupportedUUIDs` | Deck 确实支持 `0000110b` |
+| `bluez-device-seps-source-only.txt` | `busctl tree org.bluez` | 对端三个 SEP 全是 Audio Source |
+
+### 为什么要存这四个
+
+因为 `no-sink-profile` 这个判定依赖两个硬事实：
+
+1. **卡的 `available` 列表里没有 `a2dp-sink`** —— 所以等多久都不会好
+2. **Deck 和对端都支持 `0000110b`** —— 所以不是能力问题
+
+如果只用手写假数据，很容易写成「卡上有 a2dp-sink 但没生效」——
+那就完全错了，因为真机上根本没有这个 profile。
+
+### 采集方法
+
+```bash
+# 1. 卡（需要完整 Card # 块，不能只截 Profiles 部分）
+pactl list cards | sed -n '/Card #.*/,/^$/p' | grep -A40 bluez_card
+
+# 2. BlueZ 报错
+journalctl -u bluetooth -b --no-pager | grep "a2dp-sink profile connect failed" | tail -1
+
+# 3. SupportedUUIDs
+busctl --system call org.bluez /org/bluez/hci0 \
+    org.freedesktop.DBus.Properties Get ss org.bluez.Media1 SupportedUUIDs
+
+# 4. SEP 列表
+busctl --system tree org.bluez | grep -oE "sep[0-9]+" | sort -u
+```
+
+> ⚠️ **第 1 条很重要**：`a2dp.parse_cards()` 需要完整的
+> `Card #N` + `Name:` + `Profiles:` 结构。只截 `Profiles:` 那几行
+> 会解析出空列表，导致夹具完全起不到作用。

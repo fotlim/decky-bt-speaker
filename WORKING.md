@@ -1291,6 +1291,100 @@ AVDTP 协商时出现角色歧义，BlueZ 报
 
 ---
 
+
+### 47. 对照实验必须包含一个「一定会有效果」的值
+
+**现象**：怀疑插件写的 WirePlumber 配置没被加载。改了好几次 `bluez5.roles`
+都不生效，于是开始怀疑配置目录本身。
+
+**错误做法**：只看「改了之后行为变不变」。不变的原因可以有两种：
+
+1. 配置没被读
+2. 配置被读了，但那个值本身无法生效
+
+**正确做法**：放一个「一定会有明显效果」的对照值。
+
+```bash
+# 如果这个能让卡消失，就证明配置确实被读了
+echo 'monitor.bluez.properties = { bluez5.roles = "[ ]" }' \
+    > ~/.config/wireplumber/wireplumber.conf.d/99-test.conf
+systemctl --user restart wireplumber
+# 验证卡是不是真的消失了
+```
+
+真机结果：`roles = "[ ]"` → **卡消失**；`roles = "[ a2dp_sink ]"` → 卡在但只有
+`audio-gateway`。
+
+**两个结果对比才能得出结论：配置确实被读了，但 `a2dp_sink`
+这个值本身无法产生 profile。**
+
+> **一个「不变」的结果，必须配一个「应该变也确实变了」的对照，
+> 才能把两种原因区分开。否则会在错误的方向上越挖越深。**
+
+### 48. 注释里的文本会让正确代码被判错
+
+坑 27 记录的是假阳性（删了代码测试仍通过）。这次遇到的是**反向**：
+
+```python
+# main.py 的 docstring 里引用了旧写法（为了说明它是错）
+"""
+旧代码写死 `"role": "receive"`：
+    codec["role"] = "receive"
+"""
+```
+
+断言 `'codec["role"] = "receive"' not in src` 会失败 —— 但代码已经正确了。
+
+而且 **docstring 不以 `#` 开头，「剥离注释行」也剥不掉它**。
+
+**正确做法**：用 AST 只看真实的数据结构。
+
+```python
+import ast
+for node in ast.walk(ast.parse(src)):
+    # 形如 {"role": "receive"}
+    if isinstance(node, ast.Dict):
+        for k, v in zip(node.keys, node.values):
+            if (isinstance(k, ast.Constant) and k.value == "role"
+                    and isinstance(v, ast.Constant) and v.value == "receive"):
+                hardcoded.append(node.lineno)
+    # 形如 codec["role"] = "receive"
+    if isinstance(node, ast.Assign):
+        for tgt in node.targets:
+            if (isinstance(tgt, ast.Subscript)
+                    and isinstance(tgt.slice, ast.Constant)
+                    and tgt.slice.value == "role"
+                    and isinstance(node.value, ast.Constant)
+                    and node.value.value == "receive"):
+                hardcoded.append(node.lineno)
+```
+
+> **源码文本匹配在两个方向都不可靠。要么假阳性（注释里有），
+> 要么假阴性（docstring 里有）。用 AST。**
+
+### 49. 夹具只截一部分会解析出空结果，而空结果会让夹具形同虚设
+
+**现象**：为 `no-sink-profile` 场景建了一个夹具，只截了 `pactl list cards` 的
+`Profiles:` 郣几行。结果 `a2dp.parse_cards()` 返回 `[]`。
+
+**根因**：解析器需要完整的 `Card #N` + `Name:` + `Profiles:` 结构。
+
+**危害**：空结果会让 `len(parsed) == 1` 这类断言直接失败，
+但更危险的是——如果没写这个断言，测试会「通过」而什么都没验证。
+
+**正确做法**：夹具必须是完整的命令输出块，并且测试里先断言「解析出了东西」。
+
+```python
+parsed = a2dp.parse_cards(raw)
+check("解析出 1 张卡", len(parsed) == 1, str(parsed))  # 先验证夹具有效
+if parsed:
+    # 再验证内容
+    ...
+```
+
+> **夹具本身也需要断言。「读了一个文件且解析成功」是一个前提，
+> 不是一个结果。**
+
 ## 10. 发布与 PR
 
 ### 10.1 发布流程

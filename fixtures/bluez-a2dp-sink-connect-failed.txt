@@ -1,0 +1,1 @@
+src/service.c:btd_service_connect() a2dp-sink profile connect failed for 14:F6:D8:33:D4:42: Protocol not available
