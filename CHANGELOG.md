@@ -4,6 +4,245 @@
 
 ---
 
+## [3.9.8] - 2026-12-10
+
+**不再谎报音频方向**
+
+真机状态里 `codec.role` 被写死为 `"receive"`，但 `MediaTransport1` 本身不区分
+收发方向 —— 方向只能从 profile 名推断。当 profile 是 `audio-gateway`
+（Source 方向）时，UI 仍显示「AAC · 接收」，用户自然以为应该有声。
+
+### 修复
+
+新增 `_role_from_profile()`，从 profile 名推断真实方向：
+
+| role | 含义 | profile 特征 |
+|---|---|---|
+| `receive` | Deck 接收音频（当音箱） | 含 `a2dp-sink` |
+| `send` | Deck 发送音频（当超级蓝牙） | 含 `a2dp-source` |
+| `call` | 通话 profile | 含 `headset` / `hfp` / `hsp` |
+| `""` | 推不出 | —— |
+
+**推不出就返回空串，不默认 `receive`。** 空串在 UI 上表现为「未知」，
+这是诚实的；默认 `receive` 是撒谎。
+
+### 配套
+
+信号缓存路径拿不到 profile 名（只有 `codec`/`state`/`volume`），
+而 profile 名只能靠 `pactl` 拿（一个子进程）。为了不破坏 v3.9.0 的
+「去 CLI 化」收益，新增 `_profile_hint` 缓存：上一次走到 pactl 路径时
+把 profile 记下，本次直接用。
+
+### 真机验证
+
+```
+=== v3.9.8 codec ===
+  codec    : MPEG-2,4 AAC
+  role     : ''                ← 之前是写死的 "receive"
+  state    : idle
+  source   : signal
+=== a2dp ===
+  ready    : False
+  reason   : 'no-sink-profile'
+  profile  : 'audio-gateway'
+```
+
+### 测试
+
+`tests_offline.py` +11 项，**全部用 AST 检查而不是子串匹配** ——
+`main.py` 的 docstring 里引用了旧写法（为了说明它是个错误），
+而 docstring 不以 `#` 开头，剥注释也剥不掉，第一版测试因此误判了正确代码。
+
+---
+
+## [3.9.7] - 2026-12-10
+
+**当系统永远无法接收音频时，如实告知**
+
+设备连上了、transport 建了、卡也建了，但卡只有两个 profile：
+
+```
+off:           关
+audio-gateway: 音频网关 (A2DP 信源 或 HSP/HFP 网关)
+```
+
+没有 `a2dp-sink`，所以没有 sink 节点，没有声音。
+
+而前端一直显示「正在协商音频（A2DP）…稍等一下就好」。
+
+### 为什么这是真缺陷
+
+因为它**永远不会好**。profile 列表在设备枚举时就固定了。等 1 秒、
+等 1 小时、重连 10 次，都不会多出一个 `a2dp-sink`。
+
+告诉用户「等一下」，他会反复重连、重启、以为自己没操作对。
+告诉用户「这个系统不支持」，他会去找替代方案。
+
+**诚实的坏消息比永远不来的好消息有用。**
+
+### 修复
+
+把「未就绪」拆成三种：
+
+| reason | 含义 | 前端表现 |
+|---|---|---|
+| `no-card` | 连卡都没有 | 「正在协商」（真的还在建） |
+| `no-sink-profile` | 卡在，但 profile 列表里**没有** a2dp-sink | **「当前系统无法接收蓝牙音频」** |
+| `negotiating` | 卡在，profile 列表里**有** a2dp-sink | 「正在协商」 |
+
+警示样式用红色左竖条（和「协商中」的蓝色区分开），并给出可操作建议：
+改用 3.5mm 线或 USB 声卡。
+
+### 真机验证
+
+```
+ready    : False
+reason   : 'no-sink-profile'
+profile  : 'audio-gateway'
+available: ["off", "audio-gateway"]
+```
+
+### 根因
+
+见 `A2DP_SINK_INVESTIGATION.md`。BlueZ 报：
+
+```
+a2dp-sink profile connect failed: Protocol not available
+```
+
+七个条件全部满足（端点已注册、双方都支持 `0000110b`、设备已连接、
+配置正确、编码器依赖完整、无冲突配置、最小配置也不行），但 profile
+就是不激活。这是 SteamOS/BlueZ 层的限制，不是插件能修的。
+
+### 测试
+
+`tests_offline.py` +12 项，包括「告知文案里提到了替代方案」
+（不能只说「不行」不说「怎么办」）。
+
+---
+
+## [3.9.6] - 2026-12-09
+
+**停掉无限重试的自动增益，并修掉谎报的背光状态**
+
+两个现象，根因完全不同，但都指向「状态说一套、硬件做一套」。
+
+### 一、音量突然加大又变回原样
+
+真机日志：
+
+```
+Auto-gain failed: set node 93 volume failed: Node 93 does not support volume
+...  连续 154 条，每 2 秒一次
+```
+
+三个独立缺陷叠加：
+
+1. **失败时不标记「已尝试」**（核心）—— 只有成功路径置
+   `_auto_gain_done = True`，失败路径只 `_log()`，于是每 2 秒无限重试
+2. **会话标识用易变的节点 id** —— A2DP 流重建时 id 变化 → 标记被重置
+3. **拉满到 100% 本身是强干预** —— 用户调回 33%，来回一次就是「突然变大」
+
+修复：先置标记再执行（无论成败都算一次）；会话标识改用设备 MAC。
+
+真机验证：30 秒内日志增长 **0** 次（原来每 2 秒一次）。
+
+### 二、息屏后屏幕还有背光
+
+真机实测（逐字段对比）：
+
+```
+BEFORE: dpms=On   enabled=enabled   brightness=11069  bl_power=0
+AFTER : dpms=Off  enabled=disabled  brightness=11069  bl_power=0
+                                    ^^^^^^^^^^^^^^^^ 一点没动
+```
+
+`display_sleep` 只关 DPMS（不再接收帧），背光仍供电。旧代码在 gamescope
+成功路径上直接 `return`，从不写背光，却报 `"backlight_off": True`。
+
+修复：DPMS 关之后继续把背光也关掉，报告真实测得值。
+
+真机验证：
+
+```
+AFTER : dpms=Off  brightness=0      ← 真的归零
+RESTOR: dpms=On   brightness=11069  ← 恢复原值
+```
+
+### 三、顺带修复
+
+屏幕实际已熄灭但插件状态显示 `dimmed: false`（`status()` 读内存标志，
+插件重启后标志重置）。已在启动时加入检测。
+
+### 测试
+
+- `tests_perf.py` +2 项：失败后 20 次 status 只尝试 1 次、失败后仍标记
+- `tests_power.py` +8 项：gamescope 分支必须调 `write_bl_power` /
+  `write_brightness`、`backlight_off` 不能写死 True、`restore` 必须写回原值
+
+---
+
+## [3.9.5] - 2026-12-09
+
+**自动增益的会话标识改用设备 MAC**
+
+`_gain_session` 原来存的是 PipeWire 节点 id。A2DP 流重建时（每次切音质
+/ 重连）id 会变，于是标记被重置，又补一次增益 —— 用户看到就是「音量
+偶尔又自己变大」。
+
+改用设备 MAC（稳定）：同一台设备无论重建多少次 A2DP 流，MAC 不变。
+
+> 本版本与 3.9.6 一起发布，3.9.6 的日志验证已覆盖此修复。
+
+---
+
+## [3.9.4] - 2026-12-09
+
+**把用户真正会遇到的配对错误分类出来**
+
+真机验证发现：直接调分类函数，10 个真实错误样本只认出 3 个。
+
+```
+auth-failed / auth-canceled / auth-rejected / auth-timeout
+in-progress / not-ready     → 全部返回 None
+```
+
+### 根因
+
+映射表只覆盖 `br-connection-*` 这类 **reason 字符串**：
+
+```
+Failed to connect: org.bluez.Error.Failed br-connection-create-socket
+                                      ^^^^^^^^^^^^^^^^^^^^^^^ reason
+```
+
+但配对失败返回的是 **D-Bus 错误名**，没有 reason：
+
+```
+Failed to pair: org.bluez.Error.AuthenticationFailed
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ D-Bus 错误名
+```
+
+### 修复
+
+- 新增 `_PAIR_MAP`（13 项）：`authenticationfailed` → `err.authFailed` 等
+- 新增 13 条中英文案
+- 前端 `fixForError` 补上 5 个配对错误码 →「重新配对」入口
+
+### 顺带修掉顺序冲突
+
+`device or resource busy`（音频服务被占）被 `org.bluez.Error.Busy`
+抢走。改为「特定短语优先于通用错误名」。
+
+真机验证：12/12 全部通过。
+
+### 测试
+
+`tests_offline.py` +25 项：8 种 connect reason、12 种配对 D-Bus 错误名、
+3 种边界情况（unknown / empty / None → `None`），加双向 i18n 断言。
+
+---
+
 ## [3.9.3] - 2026-12-09
 
 **修掉一个每次启动都在报的配置错误，并解决「连上就断」**

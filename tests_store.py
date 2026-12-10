@@ -264,13 +264,61 @@ def main():
     for fn in (test_manifests, test_license, test_no_build_artifacts_in_git,
                test_required_dirs_absent_or_used, test_lockfile,
                test_no_remote_binary, test_backend_stdlib_only,
-               test_shell_injection, test_backend_strings_english):
+               test_shell_injection, test_backend_strings_english,
+               test_changelog_matches_version):
         fn()
     print()
     if FAILED:
         print("商店合规自检失败 %d 项：%s" % (len(FAILED), ", ".join(FAILED)))
         sys.exit(1)
     print("商店合规自检全部通过 ✅")
+
+
+def test_changelog_matches_version():
+    """CHANGELOG 的最新版本必须等于 package.json。
+
+    ## 为什么需要这个测试
+
+    v3.9.4 ~ v3.9.8 五个版本都发布了，但 CHANGELOG 一直停在 3.9.3。
+
+    原因很平凡：每次发版都在忙着修真机缺陷，
+    而发布清单里没有「写 CHANGELOG」这一项。
+
+    **一个发布流程里的步骤，如果没有自动化检查，
+    就会在压力下被跳过。**
+
+    这个测试就是那个检查。
+    """
+    print("\\nCHANGELOG 与版本号一致性")
+    import io as _io
+    import json as _json
+    import re as _re
+
+    pkg = _json.load(_io.open("package.json", encoding="utf-8"))
+    ver = pkg.get("version", "")
+    check("读到 package.json 版本", bool(ver), repr(ver))
+
+    cl = _io.open("CHANGELOG.md", encoding="utf-8").read()
+    found = _re.findall(r"^## \[([0-9.]+)\]", cl, _re.M)
+    check("CHANGELOG 里有版本条目", bool(found), str(found[:3]))
+
+    if found:
+        check("最新条目等于 package.json 版本",
+              found[0] == ver,
+              "CHANGELOG 最新=%s，package.json=%s —— 发版时忘了写 CHANGELOG"
+              % (found[0], ver))
+
+    # 版本序列必须递减（防止插错位置）
+    def _key(v):
+        return tuple(int(x) for x in v.split(".") if x.isdigit())
+
+    try:
+        keys = [_key(v) for v in found]
+        check("版本序列从新到旧",
+              all(keys[i] >= keys[i + 1] for i in range(len(keys) - 1)),
+              "序列：%s" % found[:6])
+    except ValueError:
+        check("版本号都可解析", False, str(found[:6]))
 
 
 if __name__ == "__main__":

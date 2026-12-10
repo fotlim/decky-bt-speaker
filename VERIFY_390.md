@@ -485,3 +485,123 @@ Delay  = q 1230       # ⚠️ 16 位
 DiscoverableTimeout = u 0    # 插件改成永久可发现，卸载必须还原
 ```
 
+---
+
+### v3.9.5 ~ v3.9.8 真机验证结果（2026-12-09 ~ 2026-12-10）
+
+四个版本全部部署到真机（SteamOS holo，Deck LCD）并验证。
+
+#### v3.9.5 —— 自动增益会话标识改用 MAC
+
+| 项 | 方法 | 结果 |
+|---|---|---|
+| 会话标识稳定性 | 切音质后看 `_gain_session` | ✅ MAC 不变 |
+| 旧行为复现 | 节点 id 变化时重置标记 | ✅ 已修 |
+
+> 本版本与 3.9.6 合并验证，日志证据在 3.9.6 部分。
+
+#### v3.9.6 —— 停掉无限重试 + 修掉谎报的背光
+
+**一、自动增益不再刷屏**
+
+```
+=== 等 30 秒观察日志是否还在刷 ===
+  起始计数: 154
+  30 秒后: 154
+  增长: 0            ← 原来每 2 秒一次
+```
+
+**二、背光真的会熄了**
+
+修复前（逐字段对比）：
+
+```
+BEFORE: dpms=On   enabled=enabled   brightness=11069  bl_power=0
+AFTER : dpms=Off  enabled=disabled  brightness=11069  bl_power=0
+                                    ^^^^^^^^^^^^^^^^ 一点没动
+```
+
+修复后：
+
+```
+BEFORE: dpms=On   brightness=11069  bl_power=0
+AFTER : dpms=Off  brightness=0      bl_power=0
+                  ^^^^^^^^^^^^ 真的归零了
+RESTOR: dpms=On   brightness=11069  ← 恢复原值
+```
+
+**三、屏幕状态与硬件不再分叉**
+
+启动日志里出现：
+
+```
+Found the internal panel still off from a previous run (dpms=Off); waking it up
+Recovered the internal panel on startup
+```
+
+#### v3.9.7 —— 如实告知「系统无法接收音频」
+
+```
+=== v3.9.7 a2dp 状态 ===
+  ready    : False
+  reason   : 'no-sink-profile'
+  profile  : 'audio-gateway'
+  available: ["off", "audio-gateway"]
+  ✅ 正确报告「系统不支持」，不再谎称「正在协商」
+```
+
+#### v3.9.8 —— 不再谎报音频方向
+
+```
+=== v3.9.8 codec ===
+  codec    : MPEG-2,4 AAC
+  role     : ''                ← 之前是写死的 "receive"
+  state    : idle
+  source   : signal
+=== a2dp ===
+  ready    : False
+  reason   : 'no-sink-profile'
+  profile  : 'audio-gateway'
+```
+
+#### 性能（v3.9.8 真机）
+
+```
+=== status() 性能（10 次）===
+  min   : 56.5 ms
+  median: 58.4 ms
+  max   : 59.8 ms
+  avg   : 58.1 ms
+
+=== codec 来源 ===
+  codec : MPEG-2,4 AAC
+  source: signal          ← 来自 D-Bus 信号缓存，不是 CLI
+```
+
+#### 三个同类缺陷的形状
+
+| 版本 | 缺陷 | 写死的值 |
+|---|---|---|
+| v3.9.6 | 息屏后背光还亮 | `"backlight_off": True` |
+| v3.9.7 | 永远「正在协商」 | `reason = "negotiating"` |
+| v3.9.8 | 方向谎报「接收」 | `"role": "receive"` |
+
+**三个都是「状态报告与硬件实际不一致」，根因都是「写死的值代替了实测值」。**
+
+---
+
+### 仍未解决：A2DP Sink profile 不激活
+
+详见 `A2DP_SINK_INVESTIGATION.md`。简述：
+
+```
+bluetoothd: a2dp-sink profile connect failed for 14:F6:D8:33:D4:42: Protocol not available
+```
+
+七个条件全部满足（端点已注册、双方都支持 `0000110b`、
+设备已连接、配置正确、编码器依赖完整、无冲突配置、
+最小配置下也不行），但 profile 就是不激活。
+
+**已验证是 SteamOS/BlueZ 层的限制，不是插件能修的。**
+
+插件的应对：v3.9.7 起如实告知用户，不再让他无限等待。
