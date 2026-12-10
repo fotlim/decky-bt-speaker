@@ -4,6 +4,76 @@
 
 ---
 
+## [3.9.12] - 2026-12-10
+
+**补上 i18n 检查的盲区：4 个动态拼接的 key**
+
+### 问题
+
+`tests_i18n.py` 用这个正则找源码里引用的 key：
+
+```python
+re.findall(r't\("([a-z]+\.[a-zA-Z]+)"', txt)
+```
+
+但它匹配不到**动态拼接**的调用。代码里有 4 处：
+
+```tsx
+t("unavail." + state.unavailable_reason)      // unavail.bluetoothctl
+t("lat." + state.settings.latency_profile)    // lat.low / lat.balanced / lat.stable
+t(`codec.${key}`)                             // codec.balanced / codec.quality / codec.stable
+t(`lat.${key}`)                               // lat.low / lat.balanced / lat.stable
+```
+
+**所以「所有引用的 key 都有定义」这项检查对它们是盲区。**
+
+### 盲区的后果
+
+`t()` 的兜底是 `return key`。如果后端加了新档位、i18n 没跟上，
+用户会在界面上看到 `lat.ultra` 这种原始 key。
+
+### 加了 9 项检查
+
+不是检查「代码里写了哪些 key」，而是**从后端定义反推前端该有哪些翻译**：
+
+| 检查 | 数据源 |
+|---|---|
+| 每个延迟档位都有翻译 + 描述 | `output.py` 的 `LATENCY_PROFILES` |
+| 每个编码器预设都有翻译 + 描述 | `quality.py` 的 `CODEC_PRESETS` |
+| 每个 `unavailable_reason` 都有翻译 | `main.py` 的赋值语句 |
+| `t()` 漏翻时返回 key 而不是空串 | `src/i18n.ts` |
+
+### 变异测试验证
+
+临时删掉 `"lat.low": "Low latency"` 后：
+
+```
+FAIL  EN/ZH 数量一致 EN=246 ZH=247
+FAIL  EN 无缺失 ['lat.low']
+FAIL  每个延迟档位都有翻译 ['lat.low']
+FAIL  预设 key 全部有翻译 缺失: ['output.py -> lat.low']
+```
+
+**4 项准确报错**，其中一项就是新加的。恢复后全绿。
+
+### 顺带确认的事实
+
+当前 247 个 key 的 EN/ZH 完全对齐，动态 key 全部有定义：
+
+| 动态前缀 | 后端合法值 | i18n |
+|---|---|---|
+| `codec.*` | balanced / quality / stable | 3 + 3 Desc ✅ |
+| `lat.*` | low / balanced / stable | 3 + 3 Desc ✅ |
+| `unavail.*` | bluetoothctl（空串有守卫） | 1 ✅ |
+
+### 其他
+
+- 删掉两个从未使用的标准库导入（`btcache.py` 的 `json`、`main.py` 的 `functools`）
+- 补齐设计预览到 4 个分页
+
+> **一个只匹配字面量的检查，会对所有拼接出来的值视而不见。**
+> 而拼接出来的值，恰恰是最容易漏翻的 —— 因为加值时不用改前端。
+
 ## [3.9.11] - 2026-12-10
 
 **音量回退到按钮：滑块在 QAM 里就是不跟手**
