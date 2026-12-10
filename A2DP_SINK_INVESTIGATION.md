@@ -299,3 +299,239 @@ pw-cli set-param ... device.profile.name -> set-param not implemented
 
 原因都一样：**profile 在设备枚举时就只有一个，之后改不了。**
 
+---
+
+# 重大转折（2026-12-10）：根因不在对端，在 Deck 侧的 BlueZ
+
+## 手机实验推翻了之前的结论
+
+用手机（CC:42:10:8A:7D:42，之前能正常出 AAC 音频）连 Deck：
+
+```
+t=5s  | CC:42:10:8A:7D:42 + 14:F6:D8:33:D4:42 | transport=2 | 卡=2 | sink=0
+...   全程一样
+t=90s | CC:42:10:8A:7D:42 + 14:F6:D8:33:D4:42 | transport=2 | 卡=2 | sink=0
+```
+
+**两台设备都连上、都建立了 transport、都创建了卡，
+但都没有 sink。**
+
+这直接推翻了之前的结论（「问题在 PC 侧，PC 没注册 Audio Sink SEP」）。
+因为手机不可能也恰好不注册 sink 端点 —— 手机之前能正常推音频给 Deck。
+
+**问题在 Deck 侧。**
+
+## 真正的根因：BlueZ 报 `Protocol not available`
+
+BlueZ 日志里有一行之前一直被忽略的关键错误：
+
+```
+Dec 10 12:13:02 bluetoothd[944]: src/service.c:btd_service_connect()
+    a2dp-sink profile connect failed for 14:F6:D8:33:D4:42: Protocol not available
+```
+
+时间线很清楚：
+
+```
+23:18:16  Endpoint registered: sender=:1.35 path=/MediaEndpoint/A2DPSink/aac    ← 我们注册成功
+23:18:16  Endpoint registered: sender=:1.35 path=/MediaEndpoint/A2DPSink/sbc    ← 注册成功
+12:13:02  btd_service_connect() a2dp-sink profile connect failed: Protocol not available
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ ← 连接失败
+12:13:04  /org/bluez/hci0/dev_14_F6_D8_33_D4_42/sep55/fd0: fd(28) ready        ← transport 仍建立了
+```
+
+**端点注册成功了，但 profile 连接失败。** 这是两回事。
+
+## 为什么 `Protocol not available`
+
+BlueZ 的 `a2dp-sink` profile 需要在 `bluetoothd` 里启用。而它的启用
+条件是 **至少有一个注册的 A2DP sink 端点且该端点可用**。
+
+我们注册了端点（`A2DPSink/aac` + `A2DPSink/sbc`），但仍报
+`Protocol not available`。说明端点虽然注册，**但实际不可用**。
+
+可能的原因（待验证）：
+
+1. **编码器插件加载失败** —— `libspa-codec-bluez5-aac.so` / `-sbc.so`
+   虽然存在，但可能因依赖缺失而无法 dlopen
+2. **端点初始化失败** —— 注册时只传了 UUID，但能力（Capabilities）
+   为空或非法
+3. **端点状态不对** —— 被标记为不可用
+
+## 下一步验证（按优先级）
+
+### A. 直接查端点的 Capabilities
+
+```bash
+# 找到端点对象路径（它在 Deck 自己的 D-Bus 连接上，不在 ObjectManager 里）
+busctl --system tree org.bluez | grep -i mediaendpoint
+
+# 或直接问 BlueZ 内部：端点是否 available
+busctl --system call org.bluez / org.freedesktop.DBus.ObjectManager GetManagedObjects
+```
+
+### B. 检查编码器插件能否加载
+
+```bash
+# 用 ldd 看依赖
+ldd /usr/lib/x86_64-linux-gnu/spa-0.2/bluez5/libspa-codec-bluez5-aac.so 2>/dev/null || \
+ldd /usr/lib/spa-0.2/bluez5/libspa-codec-bluez5-aac.so
+```
+
+### C. 看 PipeWire 是否报编码器错误
+
+```bash
+PIPEWIRE_DEBUG=4 wireplumber 2>&1 | grep -iE "codec|sbc|aac|dlopen|not available"
+```
+
+### D. 对比：不带插件配置时，Deck 作为普通设备能不能收音频
+
+这是最重要的基线：如果**完全不装插件**时 Deck 也收不到音频，
+那么 SteamOS 本身就不支持当 A2DP sink —— 插件也做不到。
+
+但这个实验有风险：之前试过「完全无配置」导致连都连不上。
+
+## 这一轮确定了什么
+
+| 之前的结论 | 现在的结论 |
+|---|---|
+| 问题在 PC 侧（未注册 Audio Sink SEP） | ❌ **错的**，手机也不行 |
+| 配置问题（roles 写错了） | ❌ 配置已验证写对（`[ a2dp_sink ]`） |
+| PipeWire profile 构建逻辑 | ⚠️ 不是根本，是结果 |
+| — | ✅ **BlueZ `a2dp-sink profile connect failed: Protocol not available`** |
+
+## 一个方法论教训
+
+昨天我根据「PC 的 UUIDs 有 0000110b 但 SEP 全是 0000110a」就得出
+「问题在对端」的结论。这个推理本身是合理的，
+**但我忸于做一个很便宜的对照实验（用手机连一次）。**
+
+结果那个对照实验一做，结论立刻就翻了。
+
+> **当一个结论把责任推给「别人」（对端、第三方、环境）时，
+> 必须先做一次「同环境下另一个对端」的对照实验。**
+> 否则很容易把自己的 bug 归因到别人身上。
+
+这个对照实验成本只有「拿手机连一次」，却直接推翻了一个错误结论。
+而错误结论如果带着上路，插件会带着一个真 bug 发布出去。
+
+---
+
+# 最终结论（2026-12-10 12:30）
+
+## 手机实验：彻底推翻了「对端问题」的结论
+
+用手机（CC:42:10:8A:7D:42，之前能正常推 AAC）连 Deck，90 秒监控：
+
+```
+t=5s  | CC:42:10:8A:7D:42 + 14:F6:D8:33:D4:42 | transport=2 | 卡=2 | sink=0
+t=90s | CC:42:10:8A:7D:42 + 14:F6:D8:33:D4:42 | transport=2 | 卡=2 | sink=0
+```
+
+两台设备都连上、都建了 transport、都创建了卡，**都没有 sink**。
+
+手机不可能也恰好不注册 sink 端点 —— 手机之前能正常推音频给 Deck。
+
+**问题在 Deck 侧。昨天的结论是错的。**
+
+## 真正的根因
+
+BlueZ 日志：
+
+```
+bluetoothd: src/service.c:btd_service_connect()
+    a2dp-sink profile connect failed for 14:F6:D8:33:D4:42: Protocol not available
+```
+
+时间线：
+
+```
+12:19:49  Endpoint registered: /MediaEndpoint/A2DPSink/aac    ← 注册成功
+12:19:49  Endpoint registered: /MediaEndpoint/A2DPSink/sbc    ← 注册成功
+12:20:28  a2dp-sink profile connect failed: Protocol not available  ← 连接失败
+12:20:29  sep55/fd0: fd(28) ready                              ← transport 却建立了
+```
+
+**端点注册成功，但 profile 连接失败。**
+
+结果：PipeWire 只能构建 `audio-gateway` profile（描述为「A2DP 信源
+或 HSP/HFP 网关」），没有 `a2dp-sink`，因此没有 sink 节点。
+
+## 这一轮排除了什么
+
+| 假设 | 实验 | 结果 |
+|---|---|---|
+| 对端 PC 没注册 sink SEP | 手机连接 | ❌ 手机也不行，推翻 |
+| 插件配置写错（roles） | 读实际文件 | ❌ 已是 `[ a2dp_sink ]` |
+| 55/70 配置干扰 | 移走只留 50 | ❌ 仍是 audio-gateway |
+| PipeWire EQ/resample 干扰 | 移走全部 PipeWire 配置 | ❌ 仍是 audio-gateway |
+| 编码器插件缺依赖 | `ldd` 检查 | ❌ `libsbc.so.1` 已找到 |
+| BlueZ 不支持 Audio Sink | 查 `Media1.SupportedUUIDs` | ❌ 含 `0000110b` |
+| 端点未注册 | 查 BlueZ 日志 | ❌ `A2DPSink/aac` + `/sbc` 均已注册 |
+| 系统配置未生效 | 改成只有 `a2dp_sink` | ✅ 生效了（卡变化）但仍无 sink |
+| 完全无插件配置 | 移走所有配置 | ❌ **连都连不上**（`br-connection-create-socket`） |
+
+## 已知的硬事实
+
+```
+PC sep52: UUID=0000110a  Codec=0    (SBC)
+PC sep54: UUID=0000110a  Codec=255  (Vendor)
+PC sep55: UUID=0000110a  Codec=2    (AAC)
+
+全部是 Audio Source（0000110a），没有 Audio Sink 端点
+```
+
+但这不是问题的原因 —— PC 作为 source 推流给 Deck 的 sink，
+这本来就是正确方向。问题在 Deck 侧的 `a2dp-sink` profile 连不上。
+
+## 剩下的可能原因（未验证）
+
+`Protocol not available`（`-ENOPROTOOPT`）在 BlueZ 里发生于
+`btd_profile_connect()` 调用 profile 的 `connect()` 回调失败。
+
+A2DP sink profile 的 `connect()` 会去找一个**可用的本地端点**。
+端点已注册，但可能：
+
+1. **端点能力（Capabilities）为空或非法** —— PipeWire 注册时传的
+   `Capabilities` 属性可能不符合 BlueZ 期望
+2. **端点被标记为不可用** —— 某个前置条件未满足
+3. **SteamOS 的 BlueZ 补丁** —— SteamOS 可能对 a2dp-sink 做了限制
+
+## 建议的下一步
+
+### 最直接：查端点的 Capabilities
+
+```bash
+# 端点在 PipeWire 的 D-Bus 连接上，需要先找到 sender
+busctl --system list | grep -E "^\S+\s+\S+\s+wireplumber"
+# 然后用 introspect 看端点对象
+busctl --system introspect org.bluez /MediaEndpoint/A2DPSink/sbc
+```
+
+### 对比验证：安装一个已知能当 sink 的工具
+
+如果 `pulseaudio` 的 `module-bluetooth-display` 也不行，就能确认是
+SteamOS 层面的限制，而不是 PipeWire 配置问题。
+
+### 保底方案：如果 SteamOS 确实不支持
+
+那么插件应该：
+
+1. **如实告知用户**「当前 SteamOS 版本不支持作为音频接收端」
+2. **不要伪装成功** —— 现在的 UI 显示「已连接」，但实际没声音
+3. 把真实状态暴露到诊断页
+
+## 一个必须记住的教训
+
+昨天我根据「PC 的 UUIDs 有 0000110b 但 SEP 全是 0000110a」就得出
+「问题在对端」的结论，并写进了文档和 commit message。
+
+**那个推理听起来很有道理，但我漏了一个最便宜的对照实验：用另一台设备连一次。**
+
+那个实验成本只有「拿手机连一次」，却直接推翻了结论。
+
+> **当一个结论把责任推给「别人」（对端、第三方、环境）时，
+> 必须先做一次「同环境下另一个对端」的对照实验。**
+
+如果错误结论带着上路，插件会带着一个真 bug 发布出去，
+而用户会被告知「这是你电脑的问题」。
