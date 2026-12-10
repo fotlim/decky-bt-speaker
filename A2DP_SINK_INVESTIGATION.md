@@ -952,3 +952,90 @@ malformed bluez5.roles setting ignored
 
 > **当一个参数怎么改都没反应时，先验证「这个参数真的参与了决策」，
 > 而不是继续调它。**
+
+---
+
+# 第 13 个假设也被排除：`bluez5.roles` 不参与 profile 枚举
+
+## 实验
+
+把**系统** `bluez.conf` 的 roles 改成只有 `[ a2dp_sink ]`，
+并用 `WIREPLUMBER_DEBUG=4` 前台启动抓完整日志。
+
+## 结果
+
+```
+I s-device find-preferred-profile.lua:99: Could not find preferred profile
+    for device 'bluez_card.14_F6_D8_33_D4_42'
+I s-device find-best-profile.lua:84: Found best profile 'audio-gateway' (65536)
+    for device 'bluez_card.14_F6_D8_33_D4_42' (0 available, 0 unknown output routes)
+```
+
+**即使 roles 只写 `a2dp_sink`，profile 列表里仍然只有 `off` 和
+`audio-gateway`。**
+
+## 读了 `find-best-profile.lua` 的源码
+
+```lua
+for p in device:iterate_params ("EnumProfile") do
+  profile = cutils.parseParam (p, "EnumProfile")
+  if profile and profile.name == profile_prop and profile.available ~= "no" then
+    selected_profile = profile
+    goto profile_set
+  elseif profile and profile.name ~= "pro-audio" then
+    if profile.name == "off" then
+      off_profile = profile
+    elseif profile.available == "yes" then
+      if best_profile == nil or
+          putils.compareProfiles (profile, best_profile, scores) then
+        best_profile = profile
+      end
+    ...
+```
+
+它**只会从 `EnumProfile` 里选**。而 `EnumProfile` 里只有 `off` 和
+`audio-gateway` —— 所以 WirePlumber 无论如何都选不到 `a2dp-sink`。
+
+## 结论
+
+**`bluez5.roles` 这个配置键在 PipeWire 1.6.8 里不参与
+`EnumProfile` 的构建。** 所以无论怎么改它，
+profile 列表都不会多出 `a2dp-sink`。
+
+字符串表里确实有 `bluez5.roles` 和 `parse_roles`，但它影响的是
+**adapter 声明哪些角色**，不是**device 上生成哪些 profile**。
+
+## 为什么单独写 `a2dp_sink` 会让卡消失
+
+实验中发现一个反常现象：
+
+```
+roles = "[ a2dp_sink a2dp_source hfp_ag ]"  → 卡存在，只有 audio-gateway
+roles = "[ a2dp_sink ]"                      → 卡完全消失
+```
+
+合理推断：当只声明 `a2dp_sink` 时，adapter 不再声明任何
+能产生实际 profile 的角色（因为 `a2dp_sink` 在这个版本里
+构建不出 profile），于是整个设备没有可用 profile，
+PipeWire 干脆不创建卡。
+
+## 累计排除的假设：13 个
+
+新增第 13 个：**`bluez5.roles` 控制 profile 枚举** —— ❌ 它不控制。
+
+## 剩下的可能
+
+`EnumProfile` 由 spa-bluez5 在 `device_update_props` 时构建。要改它需要：
+
+1. 读 `bluez5-dbus.c` 的 `device_add_profile()` 附近逻辑
+2. 或改 PipeWire 源码重新编译
+
+两者都超出了 Decky 插件的范围。
+
+## 一个可能有用的线索（未验证）
+
+`spa_bt_device_check_profiles` 的掩码是 `0x18c`，含 `A2DP_DUPLEX`。
+如果能让它变成 `A2DP_SINK`（`0x1`），profile 列表可能会变。
+
+但 `bluez5.enable-a2dp-duplex = false` 没有改变掩码（已测试），
+说明掩码不由这个开关控制。
