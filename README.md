@@ -780,35 +780,63 @@ python pack.py          # 打包
 
 ## 已知限制
 
-### ⚠️ 最重要：部分 SteamOS 版本无法作为音频接收端
+### ⚠️ 最重要：在这台 Deck 上蓝牙接收不工作（原因未完全确定）
 
-**这是一个硬限制，不是配置问题，插件无法修复。**
+**实测现象**：设备可以连上、transport 可以建立、卡也会创建，但卡上只有
+`off` 和 `audio-gateway` 两个 profile，**没有 `a2dp-sink`**，所以没有 sink
+节点，没有声音。
 
-在真机（SteamOS holo，BlueZ 5.87，PipeWire 1.6.8）上实测：设备可以连上、
-transport 可以建立、卡也会创建，但**卡上只有 `off` 和 `audio-gateway`，
-没有 `a2dp-sink`**，所以没有 sink 节点，也就没有声音。
-
-BlueZ 日志里的原因：
+BlueZ 日志：
 
 ```
 bluetoothd: src/service.c:btd_service_connect()
     a2dp-sink profile connect failed for <MAC>: Protocol not available
 ```
 
-七个条件全部满足但 profile 就是不激活：
+### 已经查清的部分
 
-| 条件 | 状态 |
-|---|---|
-| `bluez5.roles` 配置为 `[ a2dp_sink ]` | ✅ 已验证生效 |
-| sink 端点已注册 | ✅ `/MediaEndpoint/A2DPSink/{aac,sbc}` |
-| 编码器插件依赖完整 | ✅ `libsbc.so.1` |
-| BlueZ 支持 `0000110b` | ✅ `Media1.SupportedUUIDs` |
-| 设备支持 `0000110b` | ✅ `Device1.UUIDs` |
-| 设备已连接 | ✅ `Connected: yes` |
-| 无冲突配置 | ✅ 最小配置下仍不行 |
+**A2DP Sink 的协议协商本身是成功的**。用 `dbus-monitor` 抓到的完整序列：
 
-**已用手机交叉验证**：同一时间手机连也一样没有 sink，所以不是对端问题。
-完整调查过程见 [A2DP_SINK_INVESTIGATION.md](A2DP_SINK_INVESTIGATION.md)。
+```
+ClearConfiguration  /MediaEndpoint/A2DPSink/aac
+SelectConfiguration /MediaEndpoint/A2DPSink/aac
+SetConfiguration    /MediaEndpoint/A2DPSink/aac
+```
+
+`SetConfiguration` 的参数确认无误：
+
+```
+UUID: 0000110b-0000-1000-8000-00805f9b34fb   ← Audio Sink
+Codec: 2 (AAC)
+Configuration: 80 00 84 83 e8 00
+State: idle
+```
+
+spa-bluez5 侧也确认：`endpoint_set_configuration: codec:aac, validate conf channels:2`。
+
+**但 transport 建立后 15 秒被释放，期间没有任何 `Acquire()` 调用** ——
+PipeWire 建了 transport 对象，没去真正获取它。
+
+设备的 profile 掩码是 `0x18c`，解码为 `A2DP_DUPLEX | HEADSET_HEAD_UNIT |
+HFP_HF | HFP_AG` —— **`A2DP_SINK`（0x1）没有置位**。而 `bluez5.roles`
+配置无论怎么改都不影响这个掩码。
+
+### 已经排除的 12 个假设
+
+对端问题（手机交叉验证）、插件配置写错、其他配置干扰、PipeWire EQ 干扰、
+编码器缺依赖（`dlopen` 正常）、BlueZ 不支持 Audio Sink（`SupportedUUIDs`
+含 `0000110b`）、端点未注册（`A2DPSink/aac` + `/sbc` 均已注册）、用户配置
+目录未加载（`roles="[ ]"` 能让卡消失，证明被加载）、配置文件名排序、
+`enable-a2dp-duplex`、直接改系统 `bluez.conf`（反而让卡完全消失）、
+所有可能的 profile 名（全部 `No such entity`）。
+
+完整过程见 [A2DP_SINK_INVESTIGATION.md](A2DP_SINK_INVESTIGATION.md)。
+
+### 为什么没有继续修
+
+剩下的方向需要读 PipeWire 1.6.8 的 `bluez5-dbus.c` 源码或 `strace` 跟踪
+`Acquire()`，即使找到原因，修法可能也需要改 PipeWire 本身 —— 这超出了一个
+Decky 插件的范围。
 
 **插件的应对（v3.9.7+）**：不再显示永远不会好的「正在协商」，而是直接告知：
 
@@ -816,8 +844,9 @@ bluetoothd: src/service.c:btd_service_connect()
 > 设备已连接，但这个 SteamOS 版本根本不会为它创建 A2DP Sink profile，
 > 因此无法接收音频。等待或重连都不会解决。请改用 3.5mm 线或 USB 声卡。
 
-> 💡 **如果你的 Deck 上它能用**，那很好 —— 说明你的系统版本没这个限制。
-> 开发期间这个功能在更早的 SteamOS 上是可用的。
+> 💡 **如果你的 Deck 上它能用**，那很好 —— 这些配置在更早的 SteamOS 上
+> 是可用的。插件还有设备管理、音质与 EQ、息屏与休眠抑制、多输出同步等
+> 功能，那些都在 v3.9.x 里验证过。
 
 ### 协议级（无解，只能告知）
 
