@@ -146,6 +146,26 @@ def _setting_ok(key, value, default):
     return fn(key, value, default)
 
 
+def _read_plugin_version():
+    """读取插件自己的版本号（来自同目录的 package.json）。
+
+    为什么需要：用户报问题时常说「装了最新版还是不行」，
+    而实际上可能是旧包没装上、或 CEF 缓存了旧 index.js。
+    报告里有版本号，就能一眼排除这种可能。
+
+    失败时返回空串而不是抛异常 —— 诊断报告不应因为读不到版本号就生成不了。
+    """
+    import json
+    import os
+    here = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(here, "package.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            return str(json.load(f).get("version", "") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 class RpcAdapterMixin:
     """见模块文档。所有方法体与拆分前完全一致。"""
 
@@ -1201,6 +1221,16 @@ class RpcDiagMixin:
             out["wp_status"] = "Failed to read: %s" % e
 
         out["versions"] = await bt.versions()
+        out["versions"] = await bt.versions()
+        # 插件自己的版本号（v3.9.13）
+        #
+        # 之前 report() 的 "PipeWire / WirePlumber / BlueZ" 那一行只有系统组件版本，
+        # **没有插件自己的**。用户报问题时贴上报告，看不出他用的是哪个版本
+        # —— 而「装了新版还报旧错」是最常见的误报。
+        try:
+            out["versions"]["plugin"] = _read_plugin_version()
+        except Exception:  # noqa: BLE001
+            out["versions"]["plugin"] = ""
         out["agent"] = self.bz.agent_alive()
         out["settings"] = self.settings
         out["tuning"] = {"installed": bt.WpConfig.installed(), "path": bt.WpConfig.conf_path()}
@@ -1232,6 +1262,10 @@ class RpcDiagMixin:
         lines.append("=== Bluetooth Speaker plugin diagnostic report ===")
         lines.append("Time: %s" % time.strftime("%Y-%m-%d %H:%M:%S"))
         v = d.get("versions") or {}
+        # 插件版本放在最前面 —— 它是判断「装的是不是新版」的唯一依据
+        pv = (v.get("plugin") or "").strip()
+        if pv:
+            lines.append("Plugin: v%s" % pv)
         lines.append("PipeWire %s / WirePlumber %s / BlueZ %s"
                      % (v.get("pipewire", "?"), v.get("wireplumber", "?"), v.get("bluez", "?")))
         lines.append("")

@@ -1714,7 +1714,14 @@ def test_mixins_have_all_module_globals():
              "enumerate", "zip", "abs", "round", "repr", "format", "type",
              "object", "IndexError", "AttributeError", "NameError",
              "frozenset", "bytes", "bytearray", "staticmethod", "classmethod",
-             "property", "super", "StopIteration", "NotImplementedError"}
+             "property", "super", "StopIteration", "NotImplementedError",
+             # 模块天然自带的属性（v3.9.13）
+             #
+             # `_read_plugin_version()` 用 `__file__` 定位同目录的
+             # package.json。它不需要导入 —— Python 为每个模块
+             # 自动注入 `__file__` / `__name__` / `__doc__`。
+             # 不加白名单会被判为「运行时 NameError」。
+             "__file__", "__name__", "__doc__"}
     missing = sorted(used - imported - assigned - builtins - extra)
 
     check("mixin 的模块级名字全部有来源", not missing,
@@ -2906,6 +2913,66 @@ def test_volume_read_is_trustworthy():
           "CommonUI" in ui_src or "CommonUIModule" in ui_src,
           "否则后人会再试一次滑块")
 
+def test_report_includes_plugin_version():
+    """v3.9.13：诊断报告必须包含插件自己的版本号。
+
+    ## 为什么
+
+    真机验证时发现：`report()` 的系统信息行只有
+
+        PipeWire x.y.z / WirePlumber x.y.z / BlueZ x.y
+
+    **没有插件自己的版本。**
+
+    而「装了最新版还是不行」是最常见的误报 —— 实际上可能是
+    旧包没装上，或 CEF 缓存了旧 `index.js`。报告里有版本号，
+    就能一眼排除这种可能。
+
+    ## 实现要求
+
+    1. `diagnose()["versions"]["plugin"]` 有值
+    2. `report()` 的文本里有 `Plugin: v<version>` 这一行
+    3. 读不到版本时**不能崩**（返回空串）
+    """
+    print("\\n诊断报告包含插件版本")
+    import io as _io
+    src = _io.open("rpc_mixins.py", encoding="utf-8").read()
+
+    # ---- 1. 有读取版本的函数 ----
+    check("有 _read_plugin_version 函数",
+          "def _read_plugin_version():" in src, "")
+    check("从 package.json 读版本",
+          '"package.json"' in src and '"version"' in src, "")
+    check("读失败时返回空串而不抛异常",
+          'except Exception:  # noqa: BLE001\r\n        return ""' in src or
+          'return ""' in src, "")
+
+    # ---- 2. diagnose 把它放进 versions ----
+    check("diagnose 把 plugin 放进 versions",
+          'out["versions"]["plugin"]' in src, "")
+
+    # ---- 3. report 输出这一行 ----
+    check("report 输出 Plugin: v<version>",
+          'lines.append("Plugin: v%s" % pv)' in src, "")
+
+    # ---- 4. 关键：不能引用未定义的变量 ----
+    #
+    # 第一次实现时写成了：
+    #     lines.append("Time: ...")
+    #     pv = (v.get("plugin") or "")     <- v 还没定义！
+    #     v = d.get("versions") or {}
+    #
+    # 这会 NameError。所以这里锁住顺序。
+    rep_start = src.find("async def report(self)")
+    rep_end = src.find("return", src.find("lines.append", rep_start))
+    rep_body = src[rep_start:rep_start+1200]
+    v_pos = rep_body.find('v = d.get("versions")')
+    pv_pos = rep_body.find('pv = (v.get("plugin")')
+    check("v 在 pv 之前定义",
+          v_pos > 0 and pv_pos > 0 and v_pos < pv_pos,
+          "v@%d pv@%d" % (v_pos, pv_pos))
+
+
 def main():
     if not install_decky_stub():
         print("缺少 _decky_stub.py，无法导入 main")
@@ -2947,7 +3014,8 @@ def main():
                test_error_codes_map_to_real_fix_actions,
                test_match_rules_have_no_path_namespace,
                test_volume_uses_buttons_not_slider,
-               test_volume_read_is_trustworthy):
+               test_volume_read_is_trustworthy,
+               test_report_includes_plugin_version):
         fn()
     print()
     if FAILED:

@@ -4,6 +4,95 @@
 
 ---
 
+## [3.9.13] - 2026-12-10
+
+**诊断报告补上插件自己的版本号（真机验证时发现）**
+
+### 问题
+
+Deck 开机后做真机验证，发现 `report()` 生成的信息头只有系统组件版本：
+
+```
+=== Bluetooth Speaker plugin diagnostic report ===
+Time: 2026-12-10 18:29:16
+PipeWire 1.6.8 / WirePlumber 0.5.18 / BlueZ 5.87
+```
+
+**没有插件自己的版本。**
+
+而「装了最新版还是不行」是最常见的误报 —— 实际上可能是旧包没装上，
+或 CEF 缓存了旧 `index.js`。报告里没有版本号，就无从判断。
+
+### 修法
+
+`diagnose()` 的 `versions` 里加一项 `plugin`，`report()` 在头部输出：
+
+```python
+def _read_plugin_version():
+    """读取插件自己的版本号（来自同目录的 package.json）。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(here, "package.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            return str(json.load(f).get("version", "") or "")
+    except Exception:
+        return ""
+```
+
+读失败时返回空串而不是抛异常 —— 诊断报告不该因为读不到版本号就生成不了。
+
+### 真机验证
+
+```
+=== 1. diagnose() 里的 versions ===
+  plugin     : 3.9.13
+  pipewire   : 1.6.8
+  wireplumber: 0.5.18
+  bluez      : 5.87
+
+=== 2. report() 前 6 行 ===
+  === Bluetooth Speaker plugin diagnostic report ===
+  Time: 2026-12-10 18:29:16
+  Plugin: v3.9.13                                    ← 新增
+  PipeWire 1.6.8 / WirePlumber 0.5.18 / BlueZ 5.87
+  --- Self-checks ---
+```
+
+### 实现时踩的坑
+
+第一版写成了：
+
+```python
+lines.append("Time: ...")
+pv = (v.get("plugin") or "").strip()   # ← v 还没定义！
+v = d.get("versions") or {}
+```
+
+这会 `NameError`。测试里专门加了一项锁住顺序：
+
+```python
+v_pos = rep_body.find('v = d.get("versions")')
+pv_pos = rep_body.find('pv = (v.get("plugin")')
+check("v 在 pv 之前定义", v_pos < pv_pos)
+```
+
+### 顺带
+
+`test_mixins_have_all_module_globals` 的白名单补上 `__file__` / `__name__` / `__doc__`
+—— 这三个是 Python 模块天然自带的属性，不需要导入，不该被判为「运行时 NameError」。
+
+### 本次真机验证的完整结果
+
+| 项 | 结果 |
+|---|---|
+| 音量按钮 `step_volume(±5/±10)` | 0.34 → 0.24 → 0.19 → 0.24 → 0.34 ✅ |
+| 绝对增益 `boost_volume` ×4 | 1.00 / 1.30 / 1.50 / 2.00 ✅ |
+| 息屏 `dim_screen` | `DPMS Off` + 背光 `0` ✅ |
+| 唤醒 `undim_screen` | `DPMS On` + 背光 `655` ✅ |
+| `status()` 性能 | 中位数 74.2ms |
+| A2DP 状态 | `ready: true`, `state: active`, `codec: MPEG-2,4 AAC` ✅ |
+| 诊断报告 | 含 `Plugin: v3.9.13` ✅ |
+
 ## [3.9.12] - 2026-12-10
 
 **补上 i18n 检查的盲区：4 个动态拼接的 key**
