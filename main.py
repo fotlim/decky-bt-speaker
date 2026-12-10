@@ -15,7 +15,6 @@ import sys
 import json
 import time
 import asyncio
-import functools
 import traceback
 import re
 

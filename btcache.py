@@ -38,7 +38,6 @@ v3.9.0 之前，面板在播歌时每 2 秒跑一次 `status()`，内部并发�
 不能因为订阅失败就让插件不能用。
 """
 
-import json
 import re
 import threading
 
