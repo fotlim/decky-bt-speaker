@@ -780,6 +780,45 @@ python pack.py          # 打包
 
 ## 已知限制
 
+### ⚠️ 最重要：部分 SteamOS 版本无法作为音频接收端
+
+**这是一个硬限制，不是配置问题，插件无法修复。**
+
+在真机（SteamOS holo，BlueZ 5.87，PipeWire 1.6.8）上实测：设备可以连上、
+transport 可以建立、卡也会创建，但**卡上只有 `off` 和 `audio-gateway`，
+没有 `a2dp-sink`**，所以没有 sink 节点，也就没有声音。
+
+BlueZ 日志里的原因：
+
+```
+bluetoothd: src/service.c:btd_service_connect()
+    a2dp-sink profile connect failed for <MAC>: Protocol not available
+```
+
+七个条件全部满足但 profile 就是不激活：
+
+| 条件 | 状态 |
+|---|---|
+| `bluez5.roles` 配置为 `[ a2dp_sink ]` | ✅ 已验证生效 |
+| sink 端点已注册 | ✅ `/MediaEndpoint/A2DPSink/{aac,sbc}` |
+| 编码器插件依赖完整 | ✅ `libsbc.so.1` |
+| BlueZ 支持 `0000110b` | ✅ `Media1.SupportedUUIDs` |
+| 设备支持 `0000110b` | ✅ `Device1.UUIDs` |
+| 设备已连接 | ✅ `Connected: yes` |
+| 无冲突配置 | ✅ 最小配置下仍不行 |
+
+**已用手机交叉验证**：同一时间手机连也一样没有 sink，所以不是对端问题。
+完整调查过程见 [A2DP_SINK_INVESTIGATION.md](A2DP_SINK_INVESTIGATION.md)。
+
+**插件的应对（v3.9.7+）**：不再显示永远不会好的「正在协商」，而是直接告知：
+
+> 当前系统无法接收蓝牙音频
+> 设备已连接，但这个 SteamOS 版本根本不会为它创建 A2DP Sink profile，
+> 因此无法接收音频。等待或重连都不会解决。请改用 3.5mm 线或 USB 声卡。
+
+> 💡 **如果你的 Deck 上它能用**，那很好 —— 说明你的系统版本没这个限制。
+> 开发期间这个功能在更早的 SteamOS 上是可用的。
+
 ### 协议级（无解，只能告知）
 
 - **同一适配器同一时刻只能有一个 A2DP 源设备**。AVDTP v1.3 §5.3 规定一个本地 SEP 只能连一个远端 SEP；PipeWire 作者 Wim Taymans 的提交原文：「bluez5: endpoint can be used only by one device at a time ... Trying to have it connected to multiple remotes either fails or causes misbehavior later on」（[a58d815](https://gitlab.freedesktop.org/pipewire/pipewire/-/commits/a58d8150249c31d3bb37844ec98563eddd5cf143/spa/plugins)）。
