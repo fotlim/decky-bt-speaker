@@ -1292,6 +1292,65 @@ AVDTP 协商时出现角色歧义，BlueZ 报
 ---
 
 
+### 50. 多仓库环境下，`gh release create` 不指定 `--repo` 会发到错的仓库
+
+**现象**：在 `decky-bt-speaker/` 目录下执行：
+
+```bash
+cd SteamOS_MOD                    # 注意：不在仓库目录里
+gh release create v3.9.8 "decky-bt-speaker.zip" --title "..." --latest
+```
+
+返回：
+
+```
+https://github.com/fotlim/decky-netease-music/releases/tag/v3.9.8
+```
+
+**Release 被创建到了另一个项目的仓库里。**
+
+**原因**：`gh` 在当前目录不是 git 仓库时，会用它自己记住的「上一个仓库」
+或默认仓库。而本机有多个 Decky 插件仓库，默认值恰好是
+`decky-netease-music`。
+
+**后果**：那个仓库的 Latest 被一个不相干的 Release 占了，
+用户会看到一个名叫「不再谎报音频方向」的东西。
+
+**正确做法**：**永远显式指定 `--repo`**。
+
+```bash
+gh release create v3.9.8 "decky-bt-speaker.zip" \
+  --repo fotlim/decky-bt-speaker \
+  --title "..." --notes-file "..." --latest
+```
+
+**验证步骤**（必不可少）：
+
+```bash
+# 1. 看返回的 URL 里的仓库名对不对
+# 2. gh release list --repo <正确仓库> --limit 3
+# 3. 如果发现错了，立即：
+gh release delete <tag> --repo <错误仓库> --yes
+```
+
+> **一个写文件的命令，如果目标位置靠「当前目录」或「默认值」推断，
+> 就一定要显式写清楚。** 尤其是本机有多个同类仓库时。
+
+### 51. 推送前必须先看一眼 `git remote -v`
+
+同上次事件的预防措施。每次 `git push` 前确认：
+
+```bash
+git remote -v          # 确认 origin 是哪个仓库
+git branch --show-current
+git log origin/main..HEAD --oneline | wc -l   # 确认待推送数量
+```
+
+本机同时存在多个 Decky 插件仓库，它们的目录结构、
+文件名（都叫 `decky-xxx.zip`）、发布流程几乎一模一样。
+
+**目录结构相似 + 命令相同 = 极容易串仓库。**
+
 ### 47. 对照实验必须包含一个「一定会有效果」的值
 
 **现象**：怀疑插件写的 WirePlumber 配置没被加载。改了好几次 `bluez5.roles`
