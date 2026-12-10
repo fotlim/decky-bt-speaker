@@ -861,3 +861,94 @@ malformed bluez5.roles setting ignored
 > **当层层配置都看不出问题时，不要继续改配置 ——
 > 去看协议层实际发了什么包。** 配置是「应该发生什么」，
 > 协议是「实际发生了什么」。两者不一致时，后者才是事实。
+
+---
+
+# 收尾（2026-12-10 13:50）：已排除的假设清单
+
+## 一共排除了 12 个假设
+
+| # | 假设 | 实验方式 | 结果 |
+|---|---|---|---|
+| 1 | 对端 PC 没注册 sink SEP | 手机交叉验证 | ❌ 手机也不行 |
+| 2 | 插件 roles 配置写错 | 读实际文件 | ❌ 已是 `[ a2dp_sink ]` |
+| 3 | 55/70 配置干扰 | 移走只留 50 | ❌ 仍不行 |
+| 4 | PipeWire EQ/resample 干扰 | 移走全部 PipeWire 配置 | ❌ 仍不行 |
+| 5 | 编码器插件缺依赖 | `ldd` + `ctypes.CDLL` | ❌ 两个都能 dlopen |
+| 6 | BlueZ 不支持 Audio Sink | 查 `Media1.SupportedUUIDs` | ❌ 含 `0000110b` |
+| 7 | 端点未注册 | 查 BlueZ 日志 | ❌ `A2DPSink/aac` + `/sbc` 均已注册 |
+| 8 | 用户配置目录未被加载 | 放 `roles="[ ]"` 对照 | ❌ 卡消失，说明被加载 |
+| 9 | 完全无插件配置就能工作 | 移走所有配置 | ❌ **连都连不上** |
+| 10 | 配置文件名排序导致被覆盖 | 改名为 `90-` | ❌ 仍不行 |
+| 11 | `enable-a2dp-duplex` 阻止了单向 sink | 设 `false` | ❌ 仍不行 |
+| 12 | 直接改系统 `bluez.conf` 就能生效 | 改 `/etc/.../bluez.conf` | ❌ **卡完全消失** |
+
+## 已证实的硬事实
+
+1. **A2DP Sink 的 AVDTP 协商 100% 成功**
+   ```
+   SetConfiguration: UUID=0000110b, Codec=2 (AAC), State=idle, Volume=127
+   endpoint_set_configuration: codec:aac, validate conf channels:2
+   ```
+
+2. **transport 建立后 15 秒被释放，期间无 `Acquire()` 调用**
+   ```
+   spa_bt_transport_free: free /org/bluez/hci0/dev_.../sep55/fd0
+   ```
+
+3. **device profile 掩码是 `0x18c`，`A2DP_SINK`(0x1) 未置位**
+   ```
+   spa_bt_device_check_profiles: device: profiles 0000018c
+   ```
+   解码：A2DP_DUPLEX(0x4) + HEADSET_HEAD_UNIT(0x8) + HFP_HF(0x80) + HFP_AG(0x100)
+
+4. **profile 名 `audio-gateway` 的 gettext 原文是
+   `Audio Gateway (A2DP Source & HSP/HFP AG)`** —— 只含 Source
+
+5. **所有 profile 名都试过了**（`a2dp-sink` / `a2dp_sink` /
+   `a2dp-sink-sbc` / `a2dp-sink-aac` / `output-a2dp-sink`），全部
+   `Failure: No such entity` —— **profile 列表里根本没有它**
+
+## 为什么停止追查
+
+剩下的可能原因需要：
+
+- 读 PipeWire 1.6.8 的 `bluez5-dbus.c` 源码，找 `check_profiles` 的
+  掩码构建逻辑
+- 或用 `strace` 跟踪 spa-bluez5 的 `Acquire()` 为什么不被调用
+
+这两项都需要相当的投入，而且：
+
+1. 即使找到原因，修法可能需要改 PipeWire 源码或
+   编译参数 —— 这不是一个 Decky 插件能做的
+2. 插件已经在 v3.9.7 如实告知用户，不再让他无限等待
+
+**建议在这里停下。**
+
+## 这个功能不是没用
+
+需要注意：这些配置在**更早的 SteamOS 上是可用的**。
+
+插件的价值不只在「当音箱」这一个功能，还有：
+
+- 设备管理（配对/连接/忘记/修复）
+- 音质与 EQ 预设
+- 息屏与休眠抑制
+- 多输出同步
+- 信号缓存与性能优化
+
+这些都在 v3.9.x 里得到了完善。
+
+## 最后一条方法论
+
+这一轮最有价值的不是找到了答案，而是**发现了自己在用
+错误的方法找答案**。
+
+之前 10 多轮都在「改配置 → 看 profile 变不变」。这个方法的致命缺陷是：
+**如果配置根本不参与 profile 构建，那么怎么改都不会变**。
+
+直到用 `dbus-monitor` 直接看协议层，才发现 `SetConfiguration` 已经
+成功 —— 于是「协议不支持」这个假设彻底崩了。
+
+> **当一个参数怎么改都没反应时，先验证「这个参数真的参与了决策」，
+> 而不是继续调它。**
