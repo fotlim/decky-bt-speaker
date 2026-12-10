@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>QAM Preview — 设备</title>
+<style>
+  :root {
+    --bg: #0e141b; --panel: #161d26; --panel-alt: #1b232e;
+    --accent: #1a9fff; --accent-warm: #e2453c; --ok: #59bf40; --warn: #d7a41a;
+    --text: #dbe2e9; --sub: #8f9ba8; --dim: #66707a;
+    --border: rgba(255,255,255,0.06); --border-strong: rgba(255,255,255,0.10);
+    --surface: #1a222c; --surface-hover: #222c38; --surface-active: #2a3644;
+    --tone-ok-bg: #16281a; --tone-warn-bg: #2a1512; --tone-accent-bg: #0f2233;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 1280px; height: 800px; overflow: hidden; background: #0b0f14;
+    font-family: "Motiva Sans", -apple-system, "Segoe UI", "Noto Sans CJK SC", sans-serif;
+    color: var(--text); -webkit-font-smoothing: antialiased;
+  }
+  .stage { position: absolute; inset: 0; background: radial-gradient(ellipse at 30% 40%, #1a2230 0%, #0b0f14 65%); }
+  .topbar {
+    position: absolute; top: 0; left: 0; right: 0; height: 44px;
+    display: flex; align-items: center; justify-content: flex-end;
+    padding: 0 24px; gap: 16px; font-size: 15px;
+  }
+  .qam {
+    position: absolute; top: 0; right: 0; width: 520px; height: 800px;
+    background: var(--panel); border-left: 1px solid var(--border-strong);
+    display: flex; flex-direction: column;
+  }
+  .qam-head { padding: 18px 20px 12px; display: flex; align-items: center; gap: 12px; }
+  .back-btn {
+    width: 34px; height: 34px; border-radius: 3px; background: var(--surface-hover);
+    display: flex; align-items: center; justify-content: center; font-size: 17px;
+  }
+  .qam-title { font-size: 26px; font-weight: 600; letter-spacing: -0.2px; }
+  .device-head { padding: 0 20px 14px; display: flex; align-items: center; gap: 12px; }
+  .dev-icon {
+    width: 40px; height: 40px; border-radius: 4px; background: var(--surface);
+    display: flex; align-items: center; justify-content: center; font-size: 20px;
+  }
+  .dev-name { font-size: 18px; font-weight: 600; margin-bottom: 4px; }
+  .pills { display: flex; gap: 6px; }
+  .pill { font-size: 11px; padding: 2px 7px; border-radius: 3px; border: 1px solid transparent; }
+  .pill-ok { background: var(--tone-ok-bg); color: var(--ok); border-color: rgba(89,191,64,0.30); }
+  .pill-accent { background: var(--tone-accent-bg); color: var(--accent); border-color: rgba(26,159,255,0.30); }
+  .tabs { display: flex; padding: 0 20px; border-bottom: 1px solid var(--border); }
+  .tab { flex: 1; text-align: center; padding: 9px 0 10px; font-size: 13px; color: var(--sub); position: relative; }
+  .tab.active { color: var(--text); font-weight: 600; }
+  .tab.active::after {
+    content: ""; position: absolute; left: 12px; right: 12px; bottom: 0;
+    height: 2px; background: var(--accent); border-radius: 1px;
+  }
+  .body { flex: 1; padding: 14px 20px; overflow: hidden; }
+
+  /* 分节标题 */
+  .sec { margin-bottom: 14px; }
+  .sec-label {
+    font-size: 12px; color: var(--sub); margin-bottom: 8px;
+    display: flex; align-items: center; gap: 6px;
+  }
+  .sec-count { font-size: 11px; color: var(--dim); }
+
+  /* 设备行 */
+  .dev-row {
+    display: flex; align-items: center; gap: 12px;
+    padding: 12px 16px; border-radius: 4px; background: var(--surface);
+    border: 1px solid var(--border); margin-bottom: 6px;
+  }
+  .dev-row.focus {
+    background: var(--surface-active);
+    border-left: 2px solid var(--accent);
+  }
+  .row-icon {
+    width: 30px; height: 30px; border-radius: 3px; background: var(--surface-hover);
+    display: flex; align-items: center; justify-content: center; font-size: 14px;
+  }
+  .row-main { flex: 1; min-width: 0; }
+  .row-name { font-size: 14px; font-weight: 600; margin-bottom: 2px; }
+  .row-sub { font-size: 11px; color: var(--sub); }
+  .row-tag {
+    font-size: 10px; padding: 2px 6px; border-radius: 3px;
+    background: var(--tone-ok-bg); color: var(--ok);
+    border: 1px solid rgba(89,191,64,0.30);
+  }
+  .row-tag.warn {
+    background: var(--tone-warn-bg); color: var(--accent-warm);
+    border-color: rgba(226,69,60,0.30);
+  }
+
+  /* 警示条（v3.9.7 no-sink-profile）*/
+  .alert {
+    margin: 10px 0; padding: 10px 12px; border-radius: 4px;
+    background: var(--tone-warn-bg);
+    border-left: 2px solid var(--accent-warm);
+    font-size: 12px; line-height: 1.6;
+  }
+  .alert-title { color: var(--accent-warm); font-weight: 600; margin-bottom: 4px; }
+  .alert-body { color: var(--sub); font-size: 11px; }
+
+  /* 按钮 */
+  .btn-row { display: flex; gap: 6px; margin-top: 8px; }
+  .btn {
+    flex: 1; text-align: center; padding: 7px 0; background: var(--surface);
+    border: 1px solid var(--border); border-radius: 3px; font-size: 12px;
+  }
+  .btn-primary { background: var(--surface-hover); border-color: var(--border-strong); }
+
+  .foot { padding: 10px 20px 16px; text-align: center; font-size: 11px; color: var(--dim); }
+  .quickrail {
+    position: absolute; right: 520px; top: 0; width: 52px; height: 800px;
+    background: var(--panel-alt); border-left: 1px solid var(--border);
+    display: flex; flex-direction: column; align-items: center;
+    padding-top: 300px; gap: 26px;
+  }
+  .rail-icon { font-size: 20px; opacity: 0.55; }
+  .rail-icon.active { opacity: 1; color: var(--accent); }
+</style>
+</head>
+<body>
+  <div class="stage"></div>
+  <div class="topbar">
+    <span>📶</span><span>🔋 90%</span><span>16:45</span>
+  </div>
+  <div class="quickrail">
+    <div class="rail-icon">⚙</div>
+    <div class="rail-icon">?</div>
+    <div class="rail-icon active">🔌</div>
+  </div>
+
+  <div class="qam">
+    <div class="qam-head">
+      <div class="back-btn">←</div>
+      <div class="qam-title">蓝牙音箱</div>
+    </div>
+    <div class="device-head">
+      <div class="dev-icon">🔵</div>
+      <div>
+        <div class="dev-name">Steam Deck</div>
+        <div class="pills">
+          <span class="pill pill-ok">蓝牙已开</span>
+          <span class="pill pill-accent">可被发现</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="tabs">
+      <div class="tab">播放</div>
+      <div class="tab active">设备</div>
+      <div class="tab">音质</div>
+      <div class="tab">更多</div>
+    </div>
+
+    <div class="body">
+      <!-- 已连接 -->
+      <div class="sec">
+        <div class="sec-label">
+          <span>已连接</span><span class="sec-count">1</span>
+        </div>
+        <div class="dev-row focus">
+          <div class="row-icon">🎧</div>
+          <div class="row-main">
+            <div class="row-name">LIBERTYLIN</div>
+            <div class="row-sub">14:F6:D8:33:D4:42 · 正在播放</div>
+          </div>
+          <div class="row-tag warn">仅信源</div>
+        </div>
+
+        <!-- v3.9.7：no-sink-profile 警示 -->
+        <div class="alert">
+          <div class="alert-title">当前系统无法接收蓝牙音频</div>
+          <div class="alert-body">
+            设备已连接，但这个 SteamOS 版本根本不会为它创建 A2DP Sink profile，
+            因此无法接收音频。等待或重连都不会解决。请改用 3.5mm 线或 USB 声卡。
+          </div>
+        </div>
+
+        <div class="btn-row">
+          <div class="btn btn-primary">断开</div>
+          <div class="btn">修复音频</div>
+          <div class="btn">忘记</div>
+        </div>
+      </div>
+
+      <!-- 已配对 -->
+      <div class="sec">
+        <div class="sec-label">
+          <span>已配对设备</span><span class="sec-count">2</span>
+        </div>
+        <div class="dev-row">
+          <div class="row-icon">📱</div>
+          <div class="row-main">
+            <div class="row-name">CC-42-10-8A-7D-42</div>
+            <div class="row-sub">CC:42:10:8A:7D:42</div>
+          </div>
+        </div>
+        <div class="dev-row">
+          <div class="row-icon">💻</div>
+          <div class="row-main">
+            <div class="row-name">DESKTOP-LIN</div>
+            <div class="row-sub">A0:36:BC:11:22:33</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 扫描 -->
+      <div class="btn-row">
+        <div class="btn btn-primary">🔍 扫描附近设备</div>
+      </div>
+    </div>
+
+    <div class="foot">v3.9.11 · 12-10 16:15</div>
+  </div>
+</body>
+</html>

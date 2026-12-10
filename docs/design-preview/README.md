@@ -10,15 +10,34 @@
 
 ---
 
+## 四个分页（v3.9.11）
+
+| 分页 | 预览 | 对应源码 |
+|---|---|---|
+| 播放 | [`qam-play-zh.png`](qam-play-zh.png) | `Speaker.tsx` 的 `QamPlay` |
+| 设备 | [`qam-devices-zh.png`](qam-devices-zh.png) | `qam/QamDevices.tsx` |
+| 音质 | [`qam-audio-zh.png`](qam-audio-zh.png) | `qam/QamAudio.tsx` |
+| 更多 | [`qam-more-zh.png`](qam-more-zh.png) | `qam/QamMore.tsx` |
+
+每个 `.png` 旁边有同名 `.html`，那是渲染用的源文件。改样式后重新渲染：
+
+```bash
+chrome --headless --window-size=1280,800 \
+       --screenshot=qam-play-zh.png \
+       file:///absolute/path/to/qam-play-zh.html
+```
+
+---
+
 ## 为什么有两种图
 
 | | `docs/screenshots/` | `docs/design-preview/` |
 |---|---|---|
 | 来源 | 真机截屏 | HTML 渲染 |
-| 时间 | 2026-12-08（v3.9.0） | 2026-12-10（v3.9.8） |
+| 时间 | 2026-12-08（v3.9.0） | 2026-12-10（v3.9.11） |
 | 可信度 | **真实运行效果** | **设计意图** |
-| 用途 | 商店列表、README | 设计参考、对比布局 |
-| 局限 | 版本略旧（见下） | 不是真实渲染 |
+| 用途 | 商店列表、README | 设计参考、布局对比 |
+| 局限 | 版本略旧 | 不是真实渲染 |
 
 **两者不能互相替代。** 商店列表应该用真机截图，因为它展示用户实际会看到什么。
 
@@ -32,7 +51,7 @@
 |---|---|---|
 | 1 | `gamescopectl screenshot` | 返回 0，不生成文件 |
 | 2 | `gamescope_control` 协议 | 只有 `display_sleep`，无截图 opcode |
-| 3 | `grim` | 未安装，且不支持 gamescope 私有协议 |
+| 3 | `grim` | 未安装，不支持 gamescope 私有协议 |
 | 4 | `wayshot` | 同上 |
 | 5 | `import`（ImageMagick） | 抓到黑屏（面板已关时） |
 | 6 | `xdotool key F12` | 无效果 |
@@ -40,41 +59,37 @@
 | 8 | CDP `Page.captureScreenshot` | **QAM 窗口未打开时只有 2×2 像素** |
 | 9 | CDP 模拟按键开 QAM | QAM 由 gamescope 后端处理，不走 CEF |
 
-### 第 8 项的技术细节（值得记录）
+### 第 8 项的技术细节
 
-Steam 的 CEF 调试端口 `127.0.0.1:8080` 是**可用的**，`/json/list` 能列出
-5 个 target：
+Steam 的 CEF 调试端口 `127.0.0.1:8080` 是**可用的**：
 
-```
-[page] notificationtoasts_uid2
-[page] QuickAccess_uid2          ← QAM 面板
-[page] MainMenu_uid2
-[page] Steam 大屏幕模式
-[page] SharedJSContext
+```bash
+curl -s http://127.0.0.1:8080/json/list
 ```
 
-用裸 WebSocket 连上 `QuickAccess_uid2` 后，`Page.enable` 成功，但：
+能列出 5 个 target，其中 `QuickAccess_uid2` 就是 QAM 面板。用裸 WebSocket
+连上后 `Page.enable` 成功，但查窗口尺寸得到：
 
 ```json
 {"w": 2, "h": 2, "dpr": 1.5, "title": "QuickAccess_uid2"}
 ```
 
-**窗口尺寸是 2×2 像素** —— 这是 Steam 的懒加载机制：QAM 未打开时不分配
-实际尺寸。所以 `Page.captureScreenshot` 只能截到 2×2 的空图（实际是超时）。
+**2×2 像素** —— Steam 的懒加载机制：QAM 未打开时不分配实际尺寸。
 
-而 QAM 的打开动作由 **gamescope 后端**处理（`...` 按键事件），不经过 CEF，
+而 QAM 的打开动作由 **gamescope 后端**处理（`...` 按键），不经过 CEF，
 所以 CDP 的 `Input.dispatchKeyEvent` 无法触发它。
 
 ---
 
 ## 现有真机截图与当前代码的差异
 
-9 张 JPG 截于 v3.9.0。之后的变化：
+9 张 JPG 截于 v3.9.0。之后的 UI 变化：
 
-| 版本 | 变化 | 影响 |
+| 版本 | 变化 | 影响哪张 |
 |---|---|---|
-| v3.9.7 | 设备页新增红色警示「当前系统无法接收蓝牙音频」 | 设备页多一种状态 |
-| v3.9.8 | 曲目卡在方向推不出时不再显示「接收」 | 播放页文字变化 |
+| v3.9.7 | 设备页新增红色警示「当前系统无法接收蓝牙音频」 | 设备页 |
+| v3.9.8 | 曲目卡在方向推不出时不再显示「接收」 | 播放页 |
+| v3.9.11 | 音量回到按钮（v3.9.9/v3.9.10 试过滑块，不跟手已回退） | 播放页 |
 
 **布局、配色、字号、分页结构没有变化。**
 
@@ -95,17 +110,12 @@ Steam 的 CEF 调试端口 `127.0.0.1:8080` 是**可用的**，`/json/list` 能�
 ## 这个目录怎么来的
 
 2026-12-10，在尝试 9 种自动截图方法全部失败后，用
-`src/theme.ts` 的常量手写了一个 HTML 复刻：
-
-```bash
-chrome --headless --window-size=1280,800 \
-       --screenshot=out.png file:///path/to/qam-play-zh.html
-```
+`src/theme.ts` 的常量手写 HTML 复刻，Chrome headless 渲染成 PNG。
 
 **它的价值**：
 
 1. 证明当前代码的视觉设计是自洽的（4 个 Tab、间距、色阶）
-2. 给「重拍」提供一个构图参考
+2. 给「重拍」提供构图参考
 3. HTML 源码本身可以当作设计规范文档
 
 **它的局限**：
