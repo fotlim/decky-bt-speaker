@@ -653,3 +653,96 @@ busctl call org.bluez /org/bluez/hci0/dev_...     org.bluez.Device1 ConnectProfi
 
 > **当一个问题在所有配置层面都看不出错时，要么是配置之外的层，
 > 要么是你的验证方法本身有问题。**
+
+---
+
+# 配置加载机制的实验（2026-12-10 13:05）
+
+## 三组对照实验
+
+| 实验 | 位置 | roles 值 | 结果 |
+|---|---|---|---|
+| A | `/etc/wireplumber/wireplumber.conf.d/99-test.conf` | `"[ ]"` | ✅ **卡消失**（配置生效）|
+| B | `~/.config/wireplumber/wireplumber.conf.d/99-test.conf` | `"[ ]"` | ✅ **卡消失**（用户目录也生效）|
+| C | `~/.config/.../90-bt-roles.conf` | `"[ a2dp_sink ]"` | ❌ profile 仍是 `audio-gateway` |
+| D | `~/.config/.../90-bt-roles.conf` | `"[ a2dp_source ]"` | ❌ 连不上（`br-connection-create-socket`）|
+
+## 结论一：用户配置目录是有效的
+
+实验 B 证明了这一点 —— `~/.config/wireplumber/wireplumber.conf.d/`
+下的文件确实被加载（`roles = "[ ]"` 能让卡完全消失）。
+
+**这排除了之前的怀疑（「用户目录没被读」）。**
+
+## 结论二：但 `a2dp_sink` 角色本身无法产生 profile
+
+这是关键发现：
+
+```
+roles = "[ ]"              → 卡消失（配置生效）
+roles = "[ a2dp_sink ]"    → 卡在，但只有 audio-gateway
+roles = "[ a2dp_source ]"  → 连都连不上
+```
+
+**同一个文件、同一个位置，`[ ]` 有效而 `[ a2dp_sink ]` 无效。**
+
+说明配置本身确实被读了，但 **`a2dp_sink` 这个角色在这个
+SteamOS 版本上无法生效** —— spa-bluez5 看到了这个角色，但构建不出
+对应的 profile。
+
+## 与 `Protocol not available` 的关联
+
+BlueZ 报的错误是：
+
+```
+btd_service_connect() a2dp-sink profile connect failed: Protocol not available
+```
+
+`Protocol not available` = `-ENOPROTOOPT`。它发生在 `btd_profile_connect()`
+调用 profile 的 `connect()` 回调时。
+
+结合实验结果，最可能的链条是：
+
+1. spa-bluez5 注册了 `/MediaEndpoint/A2DPSink/{aac,sbc}` 端点
+2. BlueZ 尝试连接 `a2dp-sink` profile
+3. profile 的 `connect()` 回调去找本地可用端点
+4. **找不到**（端点虽注册但不可用）→ 返回 `-ENOPROTOOPT`
+5. profile 不激活 → PipeWire 不生成 `a2dp-sink` profile
+6. 只剩 `audio-gateway`（它靠 `a2dp_source` 角色，而那个角色来自系统
+   bluez.conf 的配置，但实际上也没真正建立起来）
+
+> ⚠️ 注意一个并不自洽的地方：用户配置写 `[ a2dp_sink ]`，
+> 但 profile 列表里出现的 `audio-gateway` 需要 `a2dp_source` 角色。
+> 说明实际生效的 roles 不是用户配置里的那个 ——
+> 系统 `bluez.conf` 和用户配置的合并结果可能不是简单覆盖。
+
+## 为什么之前没发现
+
+之前所有实验都只看「改了之后 profile 变不变」，
+而不变的原因可以有两种：
+
+1. 配置没被读（本以为是这个）
+2. 配置被读了，但那个值本身无法生效
+
+**区分这两种情况的方法：放一个「一定会有效果」的对照值。**
+
+本次用的是 `roles = "[ ]"` —— 如果它能让卡消失，就证明配置确实被读了。
+一个「不变」的结果，配上一个「应该变也确实变了」的对照，
+才能把——————两种原因区分开。
+
+## 下一步（可选）
+
+如果继续追，最有价值的一步是用 **`strace` 跟踪 spa-bluez5 的
+`connect()` 回调**，看它在哪一步返回 `-ENOPROTOOPT`：
+
+```bash
+sudo strace -f -p $(pgrep -f "wireplumber") -e trace=network,ioctl 2>&1 | grep -i enoprotoopt
+```
+
+但考虑到：
+
+- 这是 SteamOS 层面的限制，即使找到原因也可能无法修
+- 插件已经在 v3.9.7 如实告知用户
+- 继续投入的收益不确定
+
+**建议在这里停下，把精力放到其他四个维度（资源、流畅度、UI、工程底座）。**
