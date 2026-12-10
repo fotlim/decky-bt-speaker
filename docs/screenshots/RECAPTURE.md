@@ -23,13 +23,39 @@
 
 已经试过 5 种方法，全部失败：
 
-| 方法 | 结果 |
-|---|---|
-| `gamescopectl screenshot` | 返回 0，**不生成文件**（非游戏模式） |
-| `gamescope_control` 协议 | 只有 `display_sleep`，**无截图 opcode** |
-| `grim` / `wayshot` | 未安装，且 gamescope 的私有协议不支持 |
-| `import`（ImageMagick）| 抓到黑屏（面板已关时） |
-| Steam 截图 API | 需要游戏上下文 |
+| # | 方法 | 结果 |
+|---|---|---|
+| 1 | `gamescopectl screenshot` | 返回 0，**不生成文件**（非游戏模式） |
+| 2 | `gamescope_control` 协议 | 只有 `display_sleep`，**无截图 opcode** |
+| 3 | `grim` | 未安装，不支持 gamescope 私有协议 |
+| 4 | `wayshot` | 同上 |
+| 5 | `import`（ImageMagick）| 抓到黑屏（面板已关时） |
+| 6 | `xdotool key F12` | 无效果（游戏模式下也不行） |
+| 7 | `xdotool key super+r` | 无效果 |
+| 8 | CDP `Page.captureScreenshot` | **QAM 窗口未打开时只有 2×2 像素** |
+| 9 | CDP 模拟按键开 QAM | QAM 由 gamescope 后端处理，不走 CEF |
+
+### 第 8 项的技术细节（重要）
+
+Steam 的 CEF 调试端口 `127.0.0.1:8080` **是可用的**：
+
+```bash
+curl -s http://127.0.0.1:8080/json/list
+```
+
+能列出 5 个 target，其中 `QuickAccess_uid2` 就是 QAM 面板。
+
+用裸 WebSocket 连上后，`Page.enable` 成功，但查窗口尺寸：
+
+```json
+{"w": 2, "h": 2, "dpr": 1.5, "title": "QuickAccess_uid2"}
+```
+
+**2×2 像素** —— Steam 的懒加载机制：QAM 未打开时不分配
+实际尺寸。所以 `Page.captureScreenshot` 只能截到空图。
+
+而 QAM 的打开动作由 **gamescope 后端**处理（`...` 按键事件），
+不经过 CEF，所以 CDP 的 `Input.dispatchKeyEvent` 无法触发它。
 
 `gamescopectl` 二进制里确实有 `take_screenshot` 和
 `Screenshot taken to: %s`，但它在**非游戏模式**下不工作。

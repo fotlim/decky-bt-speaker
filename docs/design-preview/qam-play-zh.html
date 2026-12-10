@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>QAM Preview — 播放</title>
+<style>
+  /* 全部数值取自 src/theme.ts 的真实常量 */
+  :root {
+    --bg: #0e141b;
+    --panel: #161d26;
+    --panel-alt: #1b232e;
+    --accent: #1a9fff;
+    --accent-warm: #e2453c;
+    --ok: #59bf40;
+    --warn: #d7a41a;
+    --text: #dbe2e9;
+    --sub: #8f9ba8;
+    --dim: #66707a;
+    --border: rgba(255,255,255,0.06);
+    --border-strong: rgba(255,255,255,0.10);
+    --surface: #1a222c;
+    --surface-hover: #222c38;
+    --surface-active: #2a3644;
+    --tone-ok-bg: #16281a;
+    --tone-warn-bg: #2a1512;
+    --tone-accent-bg: #0f2233;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 1280px; height: 800px; overflow: hidden;
+    background: #0b0f14;
+    font-family: "Motiva Sans", -apple-system, "Segoe UI", "Noto Sans CJK SC", sans-serif;
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* 左侧游戏画面区域（深色占位，模拟游戏模式背景） */
+  .stage {
+    position: absolute; inset: 0;
+    background: radial-gradient(ellipse at 30% 40%, #1a2230 0%, #0b0f14 65%);
+  }
+
+  /* 顶部状态栏 */
+  .topbar {
+    position: absolute; top: 0; left: 0; right: 0; height: 44px;
+    display: flex; align-items: center; justify-content: flex-end;
+    padding: 0 24px; gap: 16px; font-size: 15px; color: var(--text);
+  }
+  .topbar .icon { opacity: 0.9; }
+
+  /* QAM 面板容器 —— 右侧抽屉 */
+  .qam {
+    position: absolute; top: 0; right: 0; width: 520px; height: 800px;
+    background: var(--panel);
+    border-left: 1px solid var(--border-strong);
+    display: flex; flex-direction: column;
+  }
+
+  /* 面板头部 */
+  .qam-head {
+    padding: 18px 20px 12px;
+    display: flex; align-items: center; gap: 12px;
+  }
+  .back-btn {
+    width: 34px; height: 34px; border-radius: 3px;
+    background: var(--surface-hover);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 17px; color: var(--text);
+  }
+  .qam-title { font-size: 26px; font-weight: 600; letter-spacing: -0.2px; }
+
+  /* 设备头部行 */
+  .device-head {
+    padding: 0 20px 14px;
+    display: flex; align-items: center; gap: 12px;
+  }
+  .dev-icon {
+    width: 40px; height: 40px; border-radius: 4px;
+    background: var(--surface);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 20px;
+  }
+  .dev-meta { flex: 1; min-width: 0; }
+  .dev-name { font-size: 18px; font-weight: 600; margin-bottom: 4px; }
+  .pills { display: flex; gap: 6px; }
+  .pill {
+    font-size: 11px; padding: 2px 7px; border-radius: 3px;
+    border: 1px solid transparent; line-height: 1.5;
+  }
+  .pill-ok { background: var(--tone-ok-bg); color: var(--ok); border-color: rgba(89,191,64,0.30); }
+  .pill-accent { background: var(--tone-accent-bg); color: var(--accent); border-color: rgba(26,159,255,0.30); }
+
+  /* 分页条 */
+  .tabs {
+    display: flex; padding: 0 20px;
+    border-bottom: 1px solid var(--border);
+  }
+  .tab {
+    flex: 1; text-align: center; padding: 9px 0 10px;
+    font-size: 13px; color: var(--sub); position: relative;
+  }
+  .tab.active { color: var(--text); font-weight: 600; }
+  .tab.active::after {
+    content: ""; position: absolute; left: 12px; right: 12px; bottom: 0;
+    height: 2px; background: var(--accent); border-radius: 1px;
+  }
+
+  /* 内容区 */
+  .body { flex: 1; padding: 14px 20px; overflow: hidden; }
+
+  /* 曲目主卡 */
+  .track-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 12px 16px;
+    display: flex; align-items: center; gap: 12px;
+  }
+  .track-art {
+    width: 48px; height: 48px; border-radius: 4px;
+    background: linear-gradient(135deg, #243040, #1a2230);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 22px; opacity: 0.85;
+  }
+  .track-main { flex: 1; min-width: 0; }
+  .track-title {
+    font-size: 14px; font-weight: 600; margin-bottom: 3px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .track-artist {
+    font-size: 12px; color: var(--sub);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .track-badge {
+    font-size: 11px; color: var(--accent);
+    background: var(--tone-accent-bg);
+    border: 1px solid rgba(26,159,255,0.30);
+    padding: 2px 7px; border-radius: 3px; white-space: nowrap;
+  }
+
+  /* 进度条 */
+  .progress-wrap { margin-top: 10px; }
+  .progress-bar {
+    height: 3px; background: var(--surface-active); border-radius: 2px; overflow: hidden;
+  }
+  .progress-fill { height: 100%; width: 38%; background: var(--accent); border-radius: 2px; }
+  .progress-times {
+    display: flex; justify-content: space-between;
+    font-size: 11px; color: var(--dim); margin-top: 5px;
+  }
+
+  /* 分节标题 */
+  .section-label {
+    font-size: 12px; color: var(--sub); margin: 16px 0 8px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .section-hint { font-size: 11px; color: var(--dim); }
+
+  /* 按钮行 */
+  .btn-row { display: flex; gap: 6px; }
+  .btn {
+    flex: 1; text-align: center; padding: 8px 0;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 3px; font-size: 13px; color: var(--text);
+  }
+  .btn-primary { background: var(--surface-hover); border-color: var(--border-strong); }
+
+  /* 息屏主按钮（v3.9.0 前置） */
+  .sleep-btn {
+    margin-top: 14px;
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    padding: 13px 0; border-radius: 4px;
+    background: var(--surface-hover);
+    border: 1px solid var(--border-strong);
+    font-size: 14px; font-weight: 600;
+  }
+
+  /* 音量滑块 */
+  .slider-row {
+    display: flex; align-items: center; gap: 12px;
+    padding: 10px 14px; background: var(--surface);
+    border: 1px solid var(--border); border-radius: 4px;
+  }
+  .slider-icon { font-size: 15px; color: var(--sub); }
+  .slider-track {
+    flex: 1; height: 4px; background: var(--surface-active);
+    border-radius: 2px; position: relative;
+  }
+  .slider-fill { height: 100%; width: 62%; background: var(--accent); border-radius: 2px; }
+  .slider-knob {
+    position: absolute; top: 50%; left: 62%; transform: translate(-50%, -50%);
+    width: 12px; height: 12px; border-radius: 999px; background: #fff;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.5);
+  }
+  .slider-val { font-size: 13px; color: var(--text); min-width: 38px; text-align: right; }
+
+  /* 版本脚注 */
+  .foot {
+    padding: 10px 20px 16px; text-align: center;
+    font-size: 11px; color: var(--dim);
+  }
+
+  /* 左侧 QAM 快捷图标列 */
+  .quickrail {
+    position: absolute; right: 520px; top: 0; width: 52px; height: 800px;
+    background: var(--panel-alt);
+    border-left: 1px solid var(--border);
+    display: flex; flex-direction: column; align-items: center;
+    padding-top: 300px; gap: 26px;
+  }
+  .rail-icon { font-size: 20px; opacity: 0.55; }
+  .rail-icon.active { opacity: 1; color: var(--accent); }
+</style>
+</head>
+<body>
+  <div class="stage"></div>
+
+  <div class="topbar">
+    <span class="icon">📶</span>
+    <span class="icon">🔋 90%</span>
+    <span>16:45</span>
+  </div>
+
+  <div class="quickrail">
+    <div class="rail-icon">⚙</div>
+    <div class="rail-icon">?</div>
+    <div class="rail-icon active">🔌</div>
+  </div>
+
+  <div class="qam">
+    <div class="qam-head">
+      <div class="back-btn">←</div>
+      <div class="qam-title">蓝牙音箱</div>
+    </div>
+
+    <div class="device-head">
+      <div class="dev-icon">🔵</div>
+      <div class="dev-meta">
+        <div class="dev-name">Steam Deck</div>
+        <div class="pills">
+          <span class="pill pill-ok">蓝牙已开</span>
+          <span class="pill pill-accent">可被发现</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="tabs">
+      <div class="tab active">播放</div>
+      <div class="tab">设备</div>
+      <div class="tab">音质</div>
+      <div class="tab">更多</div>
+    </div>
+
+    <div class="body">
+      <!-- 曲目主卡（v3.9.0 重设计） -->
+      <div class="track-card">
+        <div class="track-art">🎵</div>
+        <div class="track-main">
+          <div class="track-title">晴天</div>
+          <div class="track-artist">周杰伦 · 叶惠美</div>
+        </div>
+        <div class="track-badge">AAC</div>
+      </div>
+
+      <div class="progress-wrap">
+        <div class="progress-bar"><div class="progress-fill"></div></div>
+        <div class="progress-times"><span>1:42</span><span>4:29</span></div>
+      </div>
+
+      <!-- 息屏按钮（v3.9.0 前置到播放页） -->
+      <div class="sleep-btn">🌙 关闭屏幕（省电）</div>
+
+      <!-- 音量滑块（v3.9.0 乐观锁） -->
+      <div class="section-label">
+        <span>音量</span>
+        <span class="section-hint">精确数值请用 Steam 音量键</span>
+      </div>
+      <div class="slider-row">
+        <span class="slider-icon">🔊</span>
+        <div class="slider-track">
+          <div class="slider-fill"></div>
+          <div class="slider-knob"></div>
+        </div>
+        <span class="slider-val">62%</span>
+      </div>
+
+      <!-- 微调 -->
+      <div class="section-label"><span>微调</span></div>
+      <div class="btn-row">
+        <div class="btn">−10%</div>
+        <div class="btn">−5%</div>
+        <div class="btn">取消静音</div>
+        <div class="btn">+5%</div>
+        <div class="btn">+10%</div>
+      </div>
+
+      <!-- 绝对增益 -->
+      <div class="section-label">
+        <span>绝对增益</span>
+        <span class="section-hint">直接设置，不需读取当前值</span>
+      </div>
+      <div class="btn-row">
+        <div class="btn btn-primary">100%</div>
+        <div class="btn btn-primary">130%</div>
+        <div class="btn btn-primary">150%</div>
+        <div class="btn btn-primary">200%</div>
+      </div>
+    </div>
+
+    <div class="foot">v3.9.8 · 12-10 14:30</div>
+  </div>
+</body>
+</html>
