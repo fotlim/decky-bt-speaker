@@ -4,6 +4,107 @@
 
 ---
 
+## [3.9.14] - 2026-12-10
+
+**`status()` 提速 21%：把三个串行读取改成并行**
+
+### 发现方式
+
+真机验证时发现 `status()` 中位数是 **75.5 ms**，比之前记录的 58.1 ms 慢了不少。
+分解子任务耗时后定位到瓶颈：
+
+```
+round1: volume_and_live=66ms  devices=18ms  codec=0ms  adapter=0ms
+round2: volume_and_live=67ms  devices=17ms  codec=0ms  adapter=0ms
+round3: volume_and_live=69ms  devices=18ms  codec=0ms  adapter=0ms
+```
+
+`_read_volume_and_live()` 一个函数占了整个 RPC 的 80% 时间。
+
+### 根因
+
+它内部是三个**串行** `await`：
+
+```python
+vol = await self.wp.get_volume()        # 19 ms
+status_text = await self.wp.status_text()  # 21 ms
+src = await self._find_bt_source(status_text)  # 32 ms
+```
+
+真机实测单个命令的裸耗时：
+
+| 命令 | 耗时 | 输出 |
+|---|---|---|
+| `wpctl get-volume` | 19 ms | 一行 |
+| `wpctl status` | 21 ms | 几十行 |
+| `pw-dump` | **32 ms** | **306 KB JSON** |
+
+三者之和 ≈ 72ms，和实测 66-69ms 吻合。
+
+### 修法
+
+这三件事**互不依赖**，改成并行：
+
+```python
+vol_task = asyncio.ensure_future(self.wp.get_volume())
+status_task = asyncio.ensure_future(self.wp.status_text())
+src_task = asyncio.ensure_future(self._find_bt_source(""))
+
+vol = await vol_task
+status_text = await status_task
+sink = bt.Wp.parse_default_sink(status_text)
+src = await src_task
+```
+
+总耗时 ≈ 最慢的那一个（32ms）。
+
+### 一个需要注意的地方
+
+`_find_bt_source(status_text)` 原来接收 `status_text`，并行后拿不到，所以传空串。
+
+**这安全吗？** 看它的实现：
+
+- **主路径**是 `pw-dump`，完全不用 `status_text`
+- **回退路径**才用文本匹配，而那条路径本来就几乎永远返回 None
+  （`wpctl status` 的 Sources 分节里根本不列 `bluez_input` 节点）
+
+所以传空串不影响行为，注释里也写清了这一点。
+
+### 真机验证
+
+| 指标 | v3.9.13 | v3.9.14 | 提升 |
+|---|---|---|---|
+| 中位数 | 75.5 ms | **59.6 ms** | **-21%** |
+| 平均 | 79.6 ms | **59.8 ms** | -25% |
+| 最大 | 125.8 ms | **63.5 ms** | -50% |
+
+**数据完整性同时验证**（并行最容易出的错是数据串台）：
+
+```
+volume : {"volume": 0.42, "muted": false, "ok": true, "raw": "Volume: 0.42"}
+sink   : Audio Coprocessor Speaker
+codec  : MPEG-2,4 AAC
+a2dp   : True
+live   : {"id": 33, "name": "bluez_input.14_F6_D8_33_D4_42.2", "volume": 1.0, ...}
+```
+
+全部正确。
+
+### 顺带
+
+这次真机验证也确认了信号缓存机制是正常的 —— 静止时 `alive: false, events: 0`
+（没有信号可收，符合设计），手动改一次 adapter Alias 后：
+
+```
++0.5s  alive=True events=1
+adapter: {"alias": "SteamDeckTest"}
+```
+
+信号链路完全正常。
+
+> **「并行化」这件事的收益取决于串行链路的长度，而不是并行的任务数。**
+> 这里三个任务各 19/21/32ms，串行 72ms、并行 32ms —— 值得。
+> 但如果它们各 1ms，并行反而会引入调度开销。
 ## [3.9.13] - 2026-12-10
 
 **诊断报告补上插件自己的版本号（真机验证时发现）**
