@@ -535,3 +535,121 @@ SteamOS 层面的限制，而不是 PipeWire 配置问题。
 
 如果错误结论带着上路，插件会带着一个真 bug 发布出去，
 而用户会被告知「这是你电脑的问题」。
+
+---
+
+# 最终定位（2026-12-10 12:40）：profile 名与 BlueZ 错误的完整证据链
+
+## 证据一：`audio-gateway` 的原文就是 Source 方向
+
+从 `pipewire.mo` 反解出 profile 描述的原文：
+
+```
+profile name: audio-gateway
+gettext 原文: 'Audio Gateway (A2DP Source & HSP/HFP AG)'
+中文译文: '音频网关 (A2DP 信源 或 HSP/HFP 网关)'
+```
+
+**原文明确写着 `A2DP Source`，没有 Sink。**
+
+而 `a2dp-sink` profile 的原文是：
+
+```
+'High Fidelity Playback (A2DP Sink, codec %s)'
+```
+
+**这个 profile 根本没有出现在设备的 profile 列表里。**
+
+## 证据二：sp a-bluez5 确实注册了 sink 端点
+
+WirePlumber 启动日志（前台抓取）：
+
+```
+I spa.bluez5 [bluez5-dbus.c:6001:register_media_endpoint]:
+    Registering DBus media endpoint: /MediaEndpoint/A2DPSink/aac
+I spa.bluez5 [bluez5-dbus.c:6001:register_media_endpoint]:
+    Registering DBus media endpoint: /MediaEndpoint/A2DPSink/sbc
+I spa.bluez5 [bluez5-dbus.c:5862:object_manager_handler]:
+    register media sink codec aac: /MediaEndpoint/A2DPSink/aac
+I spa.bluez5 [bluez5-dbus.c:5862:object_manager_handler]:
+    register media sink codec sbc: /MediaEndpoint/A2DPSink/sbc
+```
+
+**两个 sink 端点都注册成功了。**
+
+## 证据三：设备支持 Audio Sink，也连上了
+
+```
+bluetoothctl info:
+    Connected: yes
+    UUID: Audio Source  (0000110a-...)
+    UUID: Audio Sink    (0000110b-...)      ← 支持
+
+busctl get-property ... Media1 SupportedUUIDs:
+    as 2 "0000110a-..." "0000110b-..."       ← Deck 也支持
+```
+
+## 证据四：BlueZ 报 `Protocol not available`
+
+```
+bluetoothd: src/service.c:btd_service_connect()
+    a2dp-sink profile connect failed for 14:F6:D8:33:D4:42: Protocol not available
+
+bluetoothd: /org/bluez/hci0/dev_14_F6_D8_33_D4_42/sep55/fd0: fd(28) ready
+```
+
+**端点已注册、设备已连接、双方都支持 0000110b，但 profile 连接失败。**
+
+## 证据五：强制连接也失败
+
+```bash
+busctl call org.bluez /org/bluez/hci0/dev_...     org.bluez.Device1 ConnectProfile s "0000110b-..."
+
+→ Call failed: br-connection-unknown
+```
+
+## 结论：问题在 SteamOS 的 BlueZ 层
+
+所有插件侧的条件都满足了：
+
+| 条件 | 状态 |
+|---|---|
+| roles 配置为 `[ a2dp_sink ]` | ✅ 已验证（无 `a2dp_source` 端点注册）|
+| sink 端点已注册 | ✅ `/MediaEndpoint/A2DPSink/aac` + `/sbc` |
+| 编码器插件依赖完整 | ✅ `libsbc.so.1` 已找到 |
+| BlueZ 支持 0000110b | ✅ `Media1.SupportedUUIDs` 含之 |
+| 设备支持 0000110b | ✅ `Device1.UUIDs` 含之 |
+| 设备已连接 | ✅ `Connected: yes` |
+| 无冲突配置 | ✅ 最小配置下仍不行 |
+
+**但 BlueZ 仍报 `Protocol not available`。**
+
+这不是插件能修的。可能的层面：
+
+1. **SteamOS 对 BlueZ 的补丁** —— Valve 可能禁用了 A2DP sink
+   以避免与 Steam 自己的音频路由冲突
+2. **BlueZ 5.87 的行为变更** —— 新版可能改了 profile 激活条件
+3. **内核或固件限制** —— 某些无线芯片在 AP 模式下不支持同时当 sink
+
+## 建议：不再追查，改为如实告知
+
+继续追查的成本很高（需要读 BlueZ 源码 + SteamOS 补丁），
+而收益不确定（可能根本无法修）。
+
+插件应该做的是：
+
+1. **诊断页展示真实状态** —— 告知「设备已连接，但系统未创建
+   音频接收节点（A2DP Sink profile 不可用）」
+2. **不要伪装成功** —— 现在 UI 显示「已连接」，用户会以为应该有声音
+3. **给出可行的替代方案** —— 如果用户需要把 Deck 当音箱，
+   建议用 3.5mm 线或 USB 声卡
+
+## 一个必须记住的教训（重申）
+
+昨天我把责任推给对端（PC），今天手机实验推翻了它。
+
+但今天我也差点犯同样的错：如果不是你提出「用手机试一下」，
+我可能会在「配置已经对了」的循环里再转很久。
+
+> **当一个问题在所有配置层面都看不出错时，要么是配置之外的层，
+> 要么是你的验证方法本身有问题。**
