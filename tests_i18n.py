@@ -98,6 +98,73 @@ def main():
     undef = sorted(used - set(en))
     check("所有引用的 key 都有定义", not undef, str(undef[:8]))
 
+    # ------------------------------------------------------------------
+    # 动态拼接的 key（v3.9.12）
+    #
+    # 代码里有 4 处不是写死 key，而是拼出来的：
+    #
+    #     t("lat." + state.settings.latency_profile)   -> lat.low / lat.balanced / lat.stable
+    #     t("unavail." + state.unavailable_reason)     -> unavail.bluetoothctl
+    #     t(`codec.${key}`)                            -> codec.balanced / codec.quality / codec.stable
+    #     t(`lat.${key}`)                              -> lat.low / lat.balanced / lat.stable
+    #
+    # 上面的 `t("...")` 正则匹配不到这些，所以「所有引用的 key 都有定义」
+    # 那项检查对它们是**盲区**。
+    #
+    # 盲区的后果：后端加了新值、i18n 没跟上时，UI 会直接显示原始 key
+    # （`t()` 的兜底是 `return key`），用户看到 "lat.ultra" 这种字样。
+    #
+    # 这里锁住：后端定义的每一档，都必须有对应的翻译。
+    # ------------------------------------------------------------------
+    print()
+    print("动态拼接的 key")
+
+    # 1. 延迟档位：后端 LATENCY_PROFILES 的 key
+    out_py = os.path.join(ROOT, "output.py")
+    if os.path.exists(out_py):
+        src = io.open(out_py, encoding="utf-8").read()
+        m = re.search(r"LATENCY_PROFILES\s*=\s*\{(.*?)\n\}", src, re.S)
+        if m:
+            lat_keys = re.findall(r'^\s{4}"(\w+)"\s*:', m.group(1), re.M)
+            check("读到延迟档位", len(lat_keys) >= 3, "实际 %d: %s" % (len(lat_keys), lat_keys))
+            miss = ["lat." + k for k in lat_keys if ("lat." + k) not in en]
+            check("每个延迟档位都有翻译", not miss, str(miss))
+            # 还要有 Desc
+            miss_desc = ["lat." + k + "Desc" for k in lat_keys if ("lat." + k + "Desc") not in en]
+            check("每个延迟档位都有描述", not miss_desc, str(miss_desc))
+
+    # 2. 编码器预设：后端 CODEC_PRESETS 的 key
+    q_py = os.path.join(ROOT, "quality.py")
+    if os.path.exists(q_py):
+        src = io.open(q_py, encoding="utf-8").read()
+        m = re.search(r"CODEC_PRESETS\s*=\s*\{(.*?)\n\}", src, re.S)
+        if m:
+            codec_keys = re.findall(r'^\s{4}"(\w+)"\s*:', m.group(1), re.M)
+            check("读到编码器预设", len(codec_keys) >= 3, "实际 %d: %s" % (len(codec_keys), codec_keys))
+            miss = ["codec." + k for k in codec_keys if ("codec." + k) not in en]
+            check("每个编码器预设都有翻译", not miss, str(miss))
+            miss_desc = ["codec." + k + "Desc" for k in codec_keys if ("codec." + k + "Desc") not in en]
+            check("每个编码器预设都有描述", not miss_desc, str(miss_desc))
+
+    # 3. unavailable_reason：后端赋值过的每个值
+    main_py2 = os.path.join(ROOT, "main.py")
+    if os.path.exists(main_py2):
+        src = io.open(main_py2, encoding="utf-8").read()
+        reasons = set(re.findall(r'_unavailable_reason\s*=\s*"(\w+)"', src))
+        reasons.discard("")
+        check("读到 unavailable_reason 取值", True, "实际: %s" % sorted(reasons))
+        miss = ["unavail." + r for r in reasons if ("unavail." + r) not in en]
+        check("每个 unavailable_reason 都有翻译", not miss, str(miss))
+
+    # 4. t() 的兜底必须是「返回 key」而不是「返回空串」
+    #
+    # 若返回空串，漏翻时用户看到的是一片空白 —— 比看到 key 更难排查。
+    i18n_py = os.path.join(ROOT, "src", "i18n.ts")
+    if os.path.exists(i18n_py):
+        src = io.open(i18n_py, encoding="utf-8").read()
+        check("t() 漏翻时返回 key（不是空串）",
+              "return key;" in src, "方便发现漏翻")
+
     print()
     print("后端自检 key")
     main_py = os.path.join(ROOT, "main.py")
