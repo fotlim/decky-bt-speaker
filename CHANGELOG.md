@@ -4,6 +4,150 @@
 
 ---
 
+## [3.9.11] - 2026-12-10
+
+**音量回退到按钮：滑块在 QAM 里就是不跟手**
+
+v3.9.9 加了音量滑块，v3.9.10 把它抽成独立组件想解决延迟。真机反馈两次
+都一样：**拖动一会儿才出现，不实时。**
+
+所以退回相对调节按钮。
+
+### 试过三种修法，全部失败
+
+| # | 修法 | 结果 |
+|---|---|---|
+| 1 | 乐观锁草稿（`volumeDraft` + 400ms 防抖） | 仍然延迟 |
+| 2 | 抽成独立组件（拖动只重渲染滑块自己） | 仍然延迟 |
+| 3 | `step={1}` + `validValues="range"` + `minimumDpadGranularity={1}` | 无效 |
+
+第 2 种是理论上最该有效的 —— 拖动时 `setLocal` 只重渲染一个 `<SliderField>`，
+父组件的曲目卡、Marquee、进度条完全不参与。**但它还是不跟手。**
+
+### 根因
+
+`SliderField` 不是 Decky 自己实现的组件：
+
+```js
+export const SliderField = Object.values(CommonUIModule)
+  .find((mod) => mod?.toString?.()?.includes("SliderField`,"));
+```
+
+它是 **Steam 客户端内部的 CommonUI 组件**，从 Steam 的模块表里动态取出来复用。
+它的手柄输入处理（按住扳机拖动的采样节奏、值提交时机）在 Steam 自己的代码里，
+**插件层改不了**。
+
+在 QAM 这个 415px 宽的面板里，那个采样节奏表现为「明显滞后」。
+
+### 为什么按钮一定跟手
+
+相对调节按钮**只发指令、不读状态**：
+
+```tsx
+<VolBtn onClick={() => act(() => api.stepVolume(-10))} label="−10%" />
+```
+
+没有「后端值 → props → 渲染」这条回写链，就没有值回流导致的视觉滞后。
+按一下，音量立刻变，界面不需要等任何东西。
+
+### 现在的音量控件
+
+| 控件 | 作用 |
+|---|---|
+| `−10%` / `−5%` / `+5%` / `+10%` | 相对调节，只发指令 |
+| 静音 / 取消静音 | 切换 mute |
+| `100%` / `130%` / `150%` / `200%` | 绝对增益，同时调外部源 |
+
+想看具体数值请用 Steam 自己的音量键或系统音量面板 —— 那才是权威读数。
+
+### 删掉的东西
+
+- `src/views/qam/VolumeSlider.tsx`（整个文件）
+- `Speaker.tsx` 里的 `volumeDraft` / `volumeTimer` / `onVolumeCommit`
+- 对 `SliderField` 的导入
+
+### 注释里留了完整记录
+
+`Speaker.tsx` 音量区上方记着三种失败修法和根因（`CommonUIModule`），
+这样后来的人不会再把滑块加回来试一遍。
+
+> **一个组件如果来自宿主程序而不是你自己的依赖，它的交互手感就不在
+> 你的控制范围内。** 遇到这种情况，换交互形态比调参数有效。
+## [3.9.10] - 2026-12-10
+
+**修滑块「拖动一会儿才动」：把它从大组件里拆出来**
+
+v3.9.9 加了音量滑块，真机反馈：**拖动时不跟手，要等一会儿滑块才跳到新位置。**
+
+### 根因：重渲染范围太大
+
+v3.9.9 的滑块直接放在 `QamPlay` 里，值存在 `Speaker` 的 `volumeDraft` state 里：
+
+```tsx
+// Speaker.tsx —— 拖动中每次 onChange 都 setVolumeDraft
+const [volumeDraft, setVolumeDraft] = useState<number | null>(null);
+...
+<QamPlay volumeDraft={volumeDraft} onVolumeChange={scheduleVolume} />
+```
+
+`setVolumeDraft` 会让**整个 `QamPlay` 重渲染**。而那棵子树包含：
+
+- 曲目主卡（含 `Marquee` 横向滚动动画）
+- 进度条（含脉冲动画）
+- 编码器/延迟胶囊
+- 绝对增益四档按钮
+
+手柄拖动时 `onChange` 每秒触发几十次，每次都要重算整棵树 ——
+视觉更新被推迟，手感就是「拖一会儿才动」。
+
+### 修法：滑块自己维护显示值
+
+新增 `src/views/qam/VolumeSlider.tsx`：
+
+```tsx
+const [local, setLocal] = useState<number | null>(null);
+const display = local ?? Math.round((value ?? 0) * 100);
+
+const handleChange = (pct: number) => {
+  setLocal(pct);                          // 只重渲染本组件
+  if (timer.current) clearTimeout(timer.current);
+  timer.current = setTimeout(async () => {
+    await onCommit(pct / 100);            // 停手 400ms 提交一次
+    setLocal(null);                       // 交还显示权给父组件
+  }, debounceMs);
+};
+```
+
+**拖动时 `setLocal` 只重渲染这一个组件**，开销恒定且极小。
+父组件的 `QamPlay` 完全不参与拖动过程。
+
+### 三层职责
+
+| 层 | 谁负责 | 时机 |
+|---|---|---|
+| 视觉值 | `VolumeSlider.local` | 拖动立即更新 |
+| 提交 | 父组件 `onCommit` | 停手 400ms |
+| 真值 | 父组件 `value`（后端轮询） | 提交后回写 |
+
+`local` 非 null 时屏蔽父组件的轮询回写，避免「拖到 80% 又被拉回 50%」。
+提交成功后清 `local`，因为提交的值就是用户拖到的值，回写的也是它，不会跳。
+
+### 顺带
+
+- `step` 从 5 改成 1，`validValues="range"`，`minimumDpadGranularity={1}`
+  —— 手柄拖动更连续，方向键微调更细
+- 删掉 `Speaker.tsx` 里 `volumeDraft` / `volumeTimer` / `scheduleVolume`
+  / `commitVolume` 整套（已移入 `VolumeSlider`）
+- `Speaker.tsx` 不再直接导入 `SliderField`
+
+### 测试
+
+`tests_perf.py` 的 `test_volume_slider_has_optimistic_lock` 重写为 16 项，
+覆盖新结构：独立组件、`local` 草稿、`timer` 清理、`onCommit` 调用、
+`setLocal(null)` 交还、取值优先级、范围、按键已删除、增益保留。
+
+> **一个状态放在越上层，它的变化就牵动越多。**
+> 高频变化的值（拖动中的滑块）必须放在最靠近使用它的那层。
 ## [3.9.9] - 2026-12-10
 
 **音量改用滑块，并删掉那排按钮**

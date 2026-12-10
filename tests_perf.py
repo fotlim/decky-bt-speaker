@@ -1525,12 +1525,12 @@ def test_act_refreshes_after_success():
     #
     # 用户反馈：「如果音量滑块能成，其实是可以把按键给去掉的」。
     # 滑块覆盖 0~200%，按键确实多余。
-    check("音量微调按键已删除（改用滑块）",
-          "api.stepVolume" not in sp,
-          "滑块已覆盖全部范围")
-    check("使用了 SliderField", "<SliderField" in sp, "")
-    check("滑块提交走 scheduleVolume（有乐观锁）",
-          "onVolumeChange" in sp and "volumeDraft" in sp, "")
+    # v3.9.11：音量回到按钮，按钮只发指令不读状态
+    check("音量按钮走 act()（只发指令）",
+          "act(() => api.stepVolume(" in sp, "")
+    check("滑块已彻底移除",
+          "<VolumeSlider" not in sp and "<SliderField" not in sp,
+          "v3.9.9/v3.9.10 尝试过滑块，不跟手已回退")
     # 绝对增益仍走 act()（它同时调外部源音量，不能省）
     check("绝对增益仍走 act()",
           "api.boostVolume" in sp, "")
@@ -2892,19 +2892,19 @@ def test_volume_read_is_trustworthy():
           '"error": "cannot parse' in bt_src, "")
 
     # ---- 2. 滑块不能把读失败的 0 当真 ----
-    check("滑块用 volumeDraft 优先",
-          "volumeDraft ?? state.volume?.volume" in ui_src,
-          "拖动中用草稿，避免被轮询拉回")
-    check("乐观锁有 400ms 节流",
-          "}, 400);" in ui_src, "")
+    # v3.9.11：音量回到按钮（只发指令，不读状态）
+    check("音量按钮走 act() 包装",
+          "act(() => api.stepVolume(" in ui_src, "")
+    check("不再用受控滑块（避免回写延迟）",
+          "<SliderField" not in ui_src and "<VolumeSlider" not in ui_src, "")
 
     # ---- 3. 旧注释必须已更新（不能留下误导）----
     check("不再声称「wpctl 读取一直失败」而不显示滑杆",
           "不显示滑杆" not in ui_src,
           "旧注释会让后来的人以为滑块不该存在")
-    check("新注释记录了真机实测数据",
-          "0.30" in ui_src and "0.75" in ui_src,
-          "用真实测量值代替「感觉不准」")
+    check("注释记录了滑块为什么不行",
+          "CommonUI" in ui_src or "CommonUIModule" in ui_src,
+          "否则后人会再试一次滑块")
 
 def main():
     if not install_decky_stub():
@@ -2946,7 +2946,7 @@ def main():
                test_every_mutation_refreshes_the_ui,
                test_error_codes_map_to_real_fix_actions,
                test_match_rules_have_no_path_namespace,
-               test_volume_slider_has_optimistic_lock,
+               test_volume_uses_buttons_not_slider,
                test_volume_read_is_trustworthy):
         fn()
     print()
@@ -2956,66 +2956,63 @@ def main():
     print("性能回归全部通过 ✅")
 
 
-def test_volume_slider_has_optimistic_lock():
-    """v3.9.9：音量滑块必须有乐观锁，否则一次拖动 = 四十来次 RPC。
+def test_volume_uses_buttons_not_slider():
+    """v3.9.11：音量回到相对调节按钮，因为滑块在 QAM 里不跟手。
 
-    ## 背景
+    ## 为什么不用滑块
 
-    用户说：「如果音量滑块能成，其实是可以把按键给去掉的」。
+    v3.9.9 加了滑块，v3.9.10 抽成独立组件。两个版本真机都反馈
+    「拖动一会儿才出现，不实时」。
 
-    但 `SliderField` 只有 `onChange`，拖动过程中**每一格**都触发。
-    0~200% / 5% = 40 档，直接调后端 + refresh 就是四十来次
-    RPC，每次 refresh 还要 fork 一堆命令。
+    尝试过的修法（都失败）：
 
-    所以必须有乐观锁：拖动只改本地草稿，停手 400ms 提交一次。
+    1. 乐观锁草稿 + 400ms 防抖
+    2. 抽成独立组件，拖动只重渲染滑块自己
+    3. `step={1}` + `validValues="range"` + `minimumDpadGranularity={1}`
 
-    ## 为什么不能直接绑 state.volume
+    根因：`SliderField` 是 Steam 客户端内部的 CommonUI 组件
+    （`Object.values(CommonUIModule).find(...)`），手柄输入节流不受插件控制。
 
-    `state.volume` 来自后端轮询（最快 2 秒一次）。
-    若直接绑它，拖动时滑块会被下一次轮询拉回旧值。
+    ## 为什么按钮一定跟手
+
+    它们**只发指令、不读状态** —— 没有受控组件的回写循环，
+    也就没有「值回流导致视觉滞后」这个问题。
     """
-    print("\\n音量滑块的乐观锁")
+    print("\\n音量用按钮而非滑块")
     import io as _io
-    src = _io.open("src/views/Speaker.tsx", encoding="utf-8").read()
+    import os as _os
+    sp = _io.open("src/views/Speaker.tsx", encoding="utf-8").read()
 
-    # ---- 1. 必须有草稿状态 ----
-    check("有 volumeDraft 草稿状态",
-          "const [volumeDraft, setVolumeDraft] = useState<number | null>(null)" in src, "")
-    check("有 volumeTimer 引用",
-          "const volumeTimer = useRef<any>(null)" in src, "")
+    # ---- 1. 滑块已彻底移除 ----
+    check("不再导入 SliderField",
+          "SliderField" not in sp.split("from \"@decky/ui\"")[0].split("import")[-1], "")
+    check("不再引用 VolumeSlider 组件",
+          "<VolumeSlider" not in sp and "./qam/VolumeSlider" not in sp, "")
+    check("VolumeSlider.tsx 已删除",
+          not _os.path.exists("src/views/qam/VolumeSlider.tsx"), "")
 
-    # ---- 2. 必须有节流函数 ----
-    check("有 scheduleVolume 函数",
-          "const scheduleVolume = (v: number) => {" in src, "")
-    check("节流延迟是 400ms",
-          "}, 400);" in src, "与 scheduleSilence 保持一致")
-    check("提交前清掉上一个定时器",
-          "if (volumeTimer.current) clearTimeout(volumeTimer.current);" in src, "")
+    # ---- 2. 相对调节按钮存在 ----
+    check("有−10% 按钮", 'label="−10%"' in sp, "")
+    check("有−5% 按钮", 'label="−5%"' in sp, "")
+    check("有+5% 按钮", 'label="+5%"' in sp, "")
+    check("有+10% 按钮", 'label="+10%"' in sp, "")
+    check("有静音切换", "qam.unmute" in sp and "qam.mute" in sp, "")
 
-    # ---- 3. 必须用 SliderField ----
-    check("用了 SliderField", "<SliderField" in src, "")
-    check("从 @decky/ui 导入 SliderField",
-          "SliderField" in src.split("from \"@decky/ui\"")[0].split("import")[-1], "")
-    check("滑块值优先用草稿",
-          "volumeDraft ?? state.volume?.volume" in src,
-          "草稿为 null 时才用后端值")
-    check("滑块范围是 0~200%",
-          "max={200}" in src and "min={0}" in src, "")
+    # ---- 3. 按钮走 act()（不绕过统一错误处理）----
+    check("按钮走 act() 包装", "act(() => api.stepVolume(" in sp, "")
+    check("步长是 ±5 / ±10",
+          "stepVolume(-10)" in sp and "stepVolume(10)" in sp, "")
 
-    # ---- 4. 卸载时必须清理定时器 ----
-    check("卸载清理里清了 volumeTimer",
-          "if (volumeTimer.current) clearTimeout(volumeTimer.current);" in src, "")
+    # ---- 4. 绝对增益保留 ----
+    check("绝对增益按钮保留", "api.boostVolume" in sp, "")
+    check("增益四档", sp.count("api.boostVolume") == 4, "")
 
-    # ---- 5. 按键已删除（用户要求）----
-    check("音量微调按键已删除",
-          "api.stepVolume(-10)" not in src,
-          "滑块已覆盖 0~200%，按键多余")
-    check("静音按键也一并删除",
-          "api.stepVolume(10)" not in src, "")
-    # 但绝对增益保留（它同时调外部源音量）
-    check("绝对增益按键保留",
-          "api.boostVolume" in src,
-          "它同时调外部源音量，与滑块作用不同")
+    # ---- 5. 注释记录了为什么回退（防止后人重踩）----
+    check("注释记录了滑块失败的原因",
+          "CommonUIModule" in sp or "CommonUI" in sp,
+          "否则后人会再试一次滑块")
+    check("注释提到不跟手", "不跟手" in sp, "")
+
 
 if __name__ == "__main__":
     main()

@@ -27,7 +27,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import {
-  PanelSection, ToggleField, Navigation, Focusable, SliderField } from "@decky/ui";
+  PanelSection, ToggleField, Navigation, Focusable } from "@decky/ui";
 import { toaster } from "@decky/api";
 import { FaBluetooth, FaVolumeUp, FaVolumeMute } from "react-icons/fa";
 import { api } from "../backend";
@@ -87,31 +87,6 @@ export function Speaker() {
   const [silenceDraft, setSilenceDraft] = useState<number | null>(null);
   const silenceTimer = useRef<any>(null);
 
-  /**
-   * 音量滑块的乐观锁草稿（v3.9.9）。
-   *
-   * ## 为什么需要乐观锁
-   *
-   * `SliderField` 只有 `onChange`，拖动过程中**每一格**都触发一次。
-   * 0~200% / 5% = 40 档，直接调后端 + refresh 就是四十来次 RPC，
-   * 每次 refresh 还要 fork 一堆命令。
-   *
-   * ## 乐观锁的含义
-   *
-   * - **拖动时只改本地草稿** —— 界面立即跟手，不等后端
-   * - **停手 400ms 后提交一次** —— 一次拖动 = 一次 RPC
-   * - **提交后不回写草稿** —— 否则用户看到滑块跳回去
-   *
-   * ## 为什么不能直接绑 `state.volume`
-   *
-   * `state.volume` 来自后端轮询（最快 2 秒一次）。
-   * 若直接绑它，拖动时滑块会被下一次轮询拉回旧值。
-   *
-   * ⚠️ 草稿与后端值的关系：`volumeDraft ?? state.volume.volume`
-   * —— 草稿为 null 时显示后端真实值，非 null 时显示用户拖到的位置。
-   */
-  const [volumeDraft, setVolumeDraft] = useState<number | null>(null);
-  const volumeTimer = useRef<any>(null);
   /** 复制诊断报告时防连点（report 要跑一遍完整 diagnose）。 */
   const [copying, setCopying] = useState(false);
 
@@ -155,7 +130,6 @@ export function Speaker() {
   // 卸载时清掉静音提交定时器（避免切页/收起后还打后端）
   useEffect(() => () => {
     if (silenceTimer.current) clearTimeout(silenceTimer.current);
-    if (volumeTimer.current) clearTimeout(volumeTimer.current);
   }, []);
 
   const enterDim = async () => {
@@ -266,36 +240,6 @@ export function Speaker() {
     }, 400);
   };
 
-  /**
-   * 音量滑块的提交节流（v3.9.9）。
-   *
-   * 拖动时只改草稿，停手 400ms 后提交一次。
-   * 与 `scheduleSilence` 同一个模式，区别是这里要把 0~1 的滑块值
-   * 乘 100 换算成百分比。
-   *
-   * ⚠️ 提交成功后**不立即清空草稿** —— 先让后端回写真实值，
-   * 否则滑块会在两个值之间闪一下。
-   * 清空放在 `refresh()` 之后的下一帧。
-   */
-  const commitVolume = async (v: number) => {
-    try {
-      await api.setVolume(v);
-      refresh();
-    } catch (e) {
-      toaster.toast({ title: t("toast.saveFailed"), body: errMsg(e) });
-      setVolumeDraft(null);       // 失败时回到后端真实值
-    }
-  };
-  const scheduleVolume = (v: number) => {
-    setVolumeDraft(v);
-    if (volumeTimer.current) clearTimeout(volumeTimer.current);
-    volumeTimer.current = setTimeout(() => {
-      volumeTimer.current = null;
-      commitVolume(v);
-      // 等一帧让 refresh 把新值写回 state，再清草稿
-      setTimeout(() => setVolumeDraft(null), 120);
-    }, 400);
-  };
 
 
   /**
@@ -441,8 +385,6 @@ export function Speaker() {
             smoothPos={smoothPos}
             onMute={toggleMute}
             act={act}
-            volumeDraft={volumeDraft}
-            onVolumeChange={scheduleVolume}
           />
         </>
       )}
@@ -506,14 +448,12 @@ export function Speaker() {
  * 抽出来之后分页外壳能一眼看完，改播放卡片也不用翻过设置代码。
  */
 function QamPlay({
-  state, smoothPos, onMute, act, volumeDraft, onVolumeChange,
+  state, smoothPos, onMute, act,
 }: {
   state: NonNullable<ReturnType<typeof useSpeaker>["state"]>;
   smoothPos: number;
   onMute: () => void;
   act: (fn: () => Promise<any>, okMsg?: string) => Promise<void>;
-  volumeDraft: number | null;
-  onVolumeChange: (v: number) => void;
 }) {
   return (
     <>
@@ -676,27 +616,28 @@ function QamPlay({
         </div>
       )}
 
-      {/* 音量滑块（v3.9.9）。
-          ====================
-          v3.8.x 这里曾经**只有相对调节按钮**，注释理由是：
-          「真机上 wpctl 读取一直失败，显示出来的数字是错的
-           （滑杆在最右却显示 0%）」。
+      {/* 音量：相对调节按钮。
+          ================
+          ⚠️ v3.9.9/v3.9.10 尝试过滑块，两个版本都不跟手，已回退。
 
-          那个理由在 v3.9.9 之前已经不再成立 —— 2026-12-10 真机实测：
+          真机反馈很明确：「拖动一会儿才出现，不实时」。
 
-              wpctl set-volume 0.30 -> get-volume 0.30
-              wpctl set-volume 0.75 -> get-volume 0.75
-              wpctl set-volume 1.50 -> get-volume 1.50
+          尝试过的修法（都失败）：
 
-          端到端（走插件 RPC）也一致，6/6 全对，`ok` 恒为 true：
+          1. **乐观锁草稿** —— `volumeDraft` + 400ms 防抖，
+             理论上能跟手，实际仍然延迟。
+          2. **抽成独立组件** —— `VolumeSlider.tsx` 自己维护显示值，
+             拖动只重渲染它自己。仍然不跟手。
+          3. **参数调优** —— `step={1}` + `validValues="range"` +
+             `minimumDpadGranularity={1}`。无效。
 
-              设 0.00/0.25/0.50/1.00/1.50/2.00 -> 回读全部相符
+          结论：**`SliderField` 是 Steam 客户端内部的 CommonUI 组件**
+          （`Object.values(CommonUIModule).find(...)`），它的手柄输入节流
+          不受插件控制。在 QAM 这个尺寸下手感不可用。
 
-          当年读不准的原因是 `get_volume()` 静默返回 0（见 bt.py 的注释），
-          现在它带 `ok` 标记，调用方能区分「真的是 0」和「读失败」。
-
-          ⚠️ 滑块显示的值优先级：`volumeDraft ?? state.volume.volume`
-             —— 拖动中用草稿（立即跟手），停手后交还后端真实值。 */}
+          所以回到相对调节按钮：**它们只发指令、不读状态，
+          因此不存在同步问题，也就不可能不跟手**。
+          想看具体数值请用 Steam 自己的音量键。 */}
       <div style={{ width: "100%", marginTop: 8 }}>
         <div style={{
           display: "flex", alignItems: "center", gap: 6, padding: "0 2px",
@@ -708,17 +649,16 @@ function QamPlay({
             {t("qam.volumeHint")}
           </span>
         </div>
-        {/* 音量滑块（v3.9.9 新增）。
-            乐观锁：拖动只改本地草稿，停手 400ms 提交一次。 */}
-        <SliderField
-          value={Math.round((volumeDraft ?? state.volume?.volume ?? 0) * 100)}
-          min={0}
-          max={200}
-          step={5}
-          showValue
-          label={t("qam.volume")}
-          onChange={(v: number) => onVolumeChange(v / 100)}
-        />
+        <Focusable flow-children="row" style={{ display: "flex", gap: 8 }}>
+          <VolBtn onClick={() => act(() => api.stepVolume(-10))} label="−10%" />
+          <VolBtn onClick={() => act(() => api.stepVolume(-5))} label="−5%" />
+          <VolBtn
+            onClick={onMute}
+            label={state.volume?.muted ? t("qam.unmute") : t("qam.mute")}
+          />
+          <VolBtn onClick={() => act(() => api.stepVolume(5))} label="+5%" />
+          <VolBtn onClick={() => act(() => api.stepVolume(10))} label="+10%" />
+        </Focusable>
       </div>
       {/* 声音小：直接设绝对音量，不依赖读取当前值 */}
       <div style={{ marginTop: 8 }}>
