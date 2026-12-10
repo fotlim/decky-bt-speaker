@@ -16,7 +16,7 @@ import { Focusable } from "@decky/ui";
 import { toaster } from "@decky/api";
 import { api } from "../../backend";
 import type { SpeakerStatus, BtDevice } from "../../types";
-import { COLORS, RADIUS, FONT } from "../../theme";
+import { COLORS, RADIUS, FONT, TONES } from "../../theme";
 import { t } from "../../i18n";
 import { errMsg } from "../../components";
 import {
@@ -88,47 +88,69 @@ export function QamDevices({
         </QamSection>
       )}
 
-      {/* A2DP 协商中：给一键修复。
+      {/* A2DP 未就绪提示。
           ⚠️ 必须排除 stale —— 暂停播放后 PipeWire 会回收空闲节点，
-          ready 掉回 false，这时显示「正在协商」是错误信息。 */}
+          ready 掉回 false，这时显示「正在协商」是错误信息。
+
+          ⚠️ v3.9.7 真机缺陷：区分「真在协商」和「永远不会好」。
+          之前所有未就绪都显示「正在协商音频…」，让用户一直等。
+          但当 profile 列表里根本没有 a2dp-sink 时，等多久都不会好 ——
+          那是 SteamOS 层的限制（详见 A2DP_SINK_INVESTIGATION.md）。
+          这时应该**如实告知**，而不是让他无限等待。 */}
       {connected.length > 0 && state.a2dp && !state.a2dp.ready && !state.a2dp.stale && (
-        <div style={{
-          margin: "6px 0", padding: "8px 10px", borderRadius: RADIUS.sm,
-          fontSize: FONT.small, lineHeight: 1.55,
-          background: COLORS.surface, borderLeft: `2px solid ${COLORS.accent}`,
-          color: COLORS.sub,
-        }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <span style={{
-              width: 5, height: 5, borderRadius: RADIUS.full, background: COLORS.accent,
-              animation: "btPulse 1.2s ease-in-out infinite",
-            }} />
-            {t("qam.negotiating")}
+        state.a2dp.reason === "no-sink-profile" ? (
+          <div style={{
+            margin: "6px 0", padding: "8px 10px", borderRadius: RADIUS.sm,
+            fontSize: FONT.small, lineHeight: 1.55,
+            background: TONES.warn.bg, borderLeft: `2px solid ${COLORS.accentWarm}`,
+            color: COLORS.sub,
+          }}>
+            <div style={{ fontWeight: 600, color: COLORS.accentWarm }}>
+              {t("qam.noSinkProfile")}
+            </div>
+            <div style={{ marginTop: 4, color: COLORS.dim, fontSize: FONT.caption }}>
+              {t("qam.noSinkProfileHint")}
+            </div>
           </div>
-          <div style={{ marginTop: 4, color: COLORS.dim, fontSize: FONT.caption }}>
-            {t("qam.negotiatingHint")}
+        ) : (
+          <div style={{
+            margin: "6px 0", padding: "8px 10px", borderRadius: RADIUS.sm,
+            fontSize: FONT.small, lineHeight: 1.55,
+            background: COLORS.surface, borderLeft: `2px solid ${COLORS.accent}`,
+            color: COLORS.sub,
+          }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <span style={{
+                width: 5, height: 5, borderRadius: RADIUS.full, background: COLORS.accent,
+                animation: "btPulse 1.2s ease-in-out infinite",
+              }} />
+              {t("qam.negotiating")}
+            </div>
+            <div style={{ marginTop: 4, color: COLORS.dim, fontSize: FONT.caption }}>
+              {t("qam.negotiatingHint")}
+            </div>
+            <Focusable
+              onActivate={() => act(async () => {
+                const r = await api.fixA2dp(connected[0]?.mac);
+                if (r.ok) {
+                  toaster.toast({ title: t("qam.a2dpFixed"), body: r.profile || "" });
+                } else {
+                  toaster.toast({
+                    title: t("qam.a2dpFixFailed"),
+                    body: r.detail || r.reason || "",
+                  });
+                }
+              })}
+              style={{
+                marginTop: 6, padding: "6px 10px", borderRadius: RADIUS.sm, cursor: "pointer",
+                display: "flex", alignItems: "center", justifyContent: "center",
+                background: COLORS.surfaceHover, fontSize: FONT.caption, color: COLORS.text,
+              }}
+            >
+              {t("qam.a2dpForce")}
+            </Focusable>
           </div>
-          <Focusable
-            onActivate={() => act(async () => {
-              const r = await api.fixA2dp(connected[0]?.mac);
-              if (r.ok) {
-                toaster.toast({ title: t("qam.a2dpFixed"), body: r.profile || "" });
-              } else {
-                toaster.toast({
-                  title: t("qam.a2dpFixFailed"),
-                  body: r.detail || r.reason || "",
-                });
-              }
-            })}
-            style={{
-              marginTop: 6, padding: "6px 10px", borderRadius: RADIUS.sm, cursor: "pointer",
-              display: "flex", alignItems: "center", justifyContent: "center",
-              background: COLORS.surfaceHover, fontSize: FONT.caption, color: COLORS.text,
-            }}
-          >
-            {t("qam.a2dpForce")}
-          </Focusable>
-        </div>
+        )
       )}
 
       {/* ---- 已配对设备（可展开管理）---- */}

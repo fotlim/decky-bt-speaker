@@ -2425,6 +2425,77 @@ def test_pairing_errors_are_classified():
     check("i18n 里没有孤儿 err.* key", not orphan, "孤儿：%s" % orphan)
 
 
+def test_a2dp_reason_distinguishes_hopeless_from_negotiating():
+    """v3.9.7 真机缺陷：「一直协商中」其实永远不会好。
+
+    ## 现象
+
+    设备连上了、transport 建了、卡也建了，但卡的 profile 只有
+    `off` 和 `audio-gateway`。没有 `a2dp-sink` profile，因此没有 sink
+    节点，没声音。
+
+    旧代码把这种情况报成 `reason="negotiating"`，前端显示
+    「正在协商音频…」。但它**永远不会好** —— profile
+    列表在设备枚举时就固定了。
+
+    ## 为什么这是真缺陷而不是小事
+
+    告诉用户「等一下」，他会反复重连、重启、以为自己
+    没操作对。告诉他「永远不会好」，他会去找替代方案。
+    **诚实的坏消息比永远不来的好消息有用。**
+
+    ## 根因（已完整验证，见 A2DP_SINK_INVESTIGATION.md）
+
+    BlueZ 报 `a2dp-sink profile connect failed: Protocol not available`。
+    端点已注册、双方都支持 0000110b、设备也已连接，
+    但 profile 就是不激活。这是 SteamOS/BlueZ 层的限制。
+    """
+    print("\\nA2DP 未就绪原因分类")
+
+    src = io.open("rpc_mixins.py", encoding="utf-8").read()
+
+    # ---- 1. 必须存在 no-sink-profile 这个分类 ----
+    check("代码里有 no-sink-profile 分类",
+          "no-sink-profile" in src,
+          "没有就会把「永远不会好」报成「正在协商」")
+
+    # ---- 2. 必须检查 profile 列表里有没有 a2dp-sink ----
+    check("检查了 profile 列表里有没有 a2dp-sink",
+          "has_sink_profile" in src, "")
+    check("用 available 列表做判断",
+          'avail = (card or {}).get("available", [])' in src, "")
+
+    # ---- 3. 三种未就绪原因都要有 ----
+    for r in ("no-card", "no-sink-profile", "negotiating"):
+        check("有 reason=%s" % r, '"%s"' % r in src, "")
+
+    # ---- 4. 前端必须区分渲染 ----
+    ui = io.open("src/views/qam/QamDevices.tsx", encoding="utf-8").read()
+    check("前端判断了 no-sink-profile",
+          'state.a2dp.reason === "no-sink-profile"' in ui,
+          "不判断就会统一显示「正在协商」")
+    check("前端用了诚实的告知文案",
+          't("qam.noSinkProfile")' in ui, "")
+    check("告知里给了替代方案",
+          't("qam.noSinkProfileHint")' in ui, "")
+
+    # ---- 5. i18n 两种语言都要有 ----
+    i18n = io.open("src/i18n.ts", encoding="utf-8").read()
+    for k in ("qam.noSinkProfile", "qam.noSinkProfileHint"):
+        n = i18n.count('"%s"' % k)
+        check("%s 中英各一" % k, n == 2, "实际 %d 处" % n)
+
+    # ---- 6. 告知文案里不能只说「稍等」，必须给出行动 ----
+    import re as _re
+    m = _re.search(r'"qam\.noSinkProfileHint":\s*"([^"]+)"', i18n)
+    if m:
+        hint = m.group(1)
+        check("告知文案提到了替代方案",
+              ("cable" in hint.lower() or "USB" in hint
+               or "3.5" in hint or "线" in hint or "声卡" in hint),
+              "实际：%s" % hint[:80])
+
+
 if __name__ == "__main__":
     for fn in (test_parse_kv, test_mac, test_devices, test_info, test_volume,
                test_sink, test_adapter_flags, test_edge, test_wp_config,
@@ -2441,7 +2512,8 @@ if __name__ == "__main__":
                test_eq_curve_data,
                test_transport_summarize_boundaries,
                test_combine_conf_is_absent_when_disabled,
-               test_pairing_errors_are_classified):
+               test_pairing_errors_are_classified,
+               test_a2dp_reason_distinguishes_hopeless_from_negotiating):
         fn()
     print()
     if FAILED:

@@ -231,11 +231,57 @@ class RpcAdapterMixin:
                 # 「还在协商」和「播放完了」用（见 _a2dp_ever_ready 的说明）。
                 if ready and self._a2dp_ever_ready is not None and mac:
                     self._a2dp_ever_ready.add(mac)
+                # ⚠️ v3.9.7 真机缺陷：「一直协商中」其实永远不会好
+                #
+                # ## 现象
+                #
+                # 设备连上了、transport 建了、卡也建了，但卡的 profile
+                # 只有 `off` 和 `audio-gateway`（描述：「A2DP 信源 或 HSP/HFP 网关」）。
+                # 没有 `a2dp-sink` profile，因此没有 sink 节点，没声音。
+                #
+                # 旧代码把这种情况报成 `reason="negotiating"`，
+                # 前端于是显示「正在协商音频…」。
+                #
+                # 但它**永远不会好** —— profile 列表在设备枚举时就固定了，
+                # 等多久都不会多出一个 `a2dp-sink`。
+                #
+                # ## 根因（已完整验证，见 A2DP_SINK_INVESTIGATION.md）
+                #
+                # BlueZ 报 `a2dp-sink profile connect failed: Protocol not available`。
+                # 端点已注册、双方都支持 0000110b、设备也已连接，
+                # 但 profile 就是不激活。这是 SteamOS/BlueZ 层的限制，
+                # 不是插件能修的。
+                #
+                # ## 修正
+                #
+                # 区分三种「未就绪」，不再一律报 negotiating：
+                #
+                #   negotiating  卡存在且 profile 列表里**有** a2dp-sink → 真的在协商
+                #   no-sink-prof 卡存在但 profile 列表里**没有** a2dp-sink → 永远不会好
+                #   no-card      连卡都没有 → 真的还在建
+                #
+                # 这一点很重要：告诉用户「永远不会好」比让他一直等
+                # 更有用 —— 后者会让他反复重连、重启、以为自己没操作对。
+                avail = (card or {}).get("available", []) or []
+                has_sink_profile = any(
+                    "a2dp-sink" in str(p or "").lower() or "a2dp_sink" in str(p or "").lower()
+                    for p in avail
+                )
+                if ready:
+                    reason = ""
+                elif not card:
+                    reason = "no-card"
+                elif not has_sink_profile:
+                    # 卡在，但 profile 列表里根本没有 a2dp-sink ——
+                    # 这是硬事实，不是过程。等多久都不会变。
+                    reason = "no-sink-profile"
+                else:
+                    reason = "negotiating"
                 a2dp_state = {
                     "ready": ready,
                     "profile": (card or {}).get("active", ""),
-                    "available": (card or {}).get("available", []),
-                    "reason": "" if ready else ("negotiating" if card else "no-card"),
+                    "available": avail,
+                    "reason": reason,
                     # 就绪依据，诊断页/日志用（排查「为什么说我没就绪」）
                     "via": ("node" if by_node else ("profile" if by_profile else "")),
                 }
