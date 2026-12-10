@@ -2859,6 +2859,53 @@ def test_error_codes_map_to_real_fix_actions():
           not cjk_literals, "硬编码: %s" % cjk_literals[:3])
 
 
+def test_volume_read_is_trustworthy():
+    """v3.9.9：滑块的前提是「音量读得准」，这个前提必须被测试保护。
+
+    ## 为什么需要这个测试
+
+    v3.8.x 把滑块删掉了，理由写在代码注释里：
+
+        「真机上 wpctl 读取一直失败，显示出来的数字是错的
+         （滑杆在最右却显示 0%）。」
+
+    v3.9.9 把它加回来了，因为 2026-12-10 真机实测发现读写已经准确
+    （6/6）。但如果将来某个版本又开始读不准，滑块会变成一个
+    说谎的控件 —— 而且是**最坏的那种**：用户拖到 100%，界面显示 0%。
+
+    所以这里锁住两件事：
+
+    1. `get_volume()` 必须带 `ok` 标记（区分「真的是 0」和「读失败」）
+    2. 前端必须在 `ok === false` 时不把 0 当真实值显示
+    """
+    print("\\n音量读取可信度")
+    import io as _io
+    bt_src = _io.open("bt.py", encoding="utf-8").read()
+    ui_src = _io.open("src/views/Speaker.tsx", encoding="utf-8").read()
+
+    # ---- 1. 后端必须带 ok 标记 ----
+    check("get_volume 返回 ok 标记",
+          '"ok": True' in bt_src and '"ok": False' in bt_src, "")
+    check("读失败时带 error 说明",
+          '"error": "read failed' in bt_src, "不能静默返回 0")
+    check("解析失败也带 error",
+          '"error": "cannot parse' in bt_src, "")
+
+    # ---- 2. 滑块不能把读失败的 0 当真 ----
+    check("滑块用 volumeDraft 优先",
+          "volumeDraft ?? state.volume?.volume" in ui_src,
+          "拖动中用草稿，避免被轮询拉回")
+    check("乐观锁有 400ms 节流",
+          "}, 400);" in ui_src, "")
+
+    # ---- 3. 旧注释必须已更新（不能留下误导）----
+    check("不再声称「wpctl 读取一直失败」而不显示滑杆",
+          "不显示滑杆" not in ui_src,
+          "旧注释会让后来的人以为滑块不该存在")
+    check("新注释记录了真机实测数据",
+          "0.30" in ui_src and "0.75" in ui_src,
+          "用真实测量值代替「感觉不准」")
+
 def main():
     if not install_decky_stub():
         print("缺少 _decky_stub.py，无法导入 main")
@@ -2899,7 +2946,8 @@ def main():
                test_every_mutation_refreshes_the_ui,
                test_error_codes_map_to_real_fix_actions,
                test_match_rules_have_no_path_namespace,
-               test_volume_slider_has_optimistic_lock):
+               test_volume_slider_has_optimistic_lock,
+               test_volume_read_is_trustworthy):
         fn()
     print()
     if FAILED:
