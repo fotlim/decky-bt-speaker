@@ -5,7 +5,7 @@
 > **Turn your Steam Deck into a *usable* Bluetooth speaker and audio hub.**
 > Phones, tablets and PCs connect and play music straight out of the Deck's surprisingly good stereo speakers.
 
-[![Version](https://img.shields.io/badge/version-3.9.7-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.9.8-blue.svg)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![SteamOS](https://img.shields.io/badge/SteamOS-3.7%2B-1a9fff.svg)](https://store.steampowered.com/steamos)
 
@@ -549,7 +549,7 @@ MIT © 大肥鱼 (BigFatFish)
 > **把 Steam Deck 变成一台「好用的」蓝牙音箱与音频中枢。**
 > 手机、平板、电脑连上来就能放歌，声音从 Deck 那对素质不错的双喇叭出来。
 
-[![Version](https://img.shields.io/badge/version-3.9.7-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.9.8-blue.svg)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![SteamOS](https://img.shields.io/badge/SteamOS-3.7%2B-1a9fff.svg)](https://store.steampowered.com/steamos)
 

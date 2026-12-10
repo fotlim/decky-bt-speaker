@@ -412,6 +412,11 @@ class Plugin(
         self._cache = {}
         self._inflight_cache = {}
         self._a2dp_ever_ready = set()
+        # 上一次读到的 profile 名（v3.9.8）。
+        # 信号缓存路径拿不到 profile 名，又不想为了知道方向
+        # 而每次跑 `pactl`（那会拿掉去 CLI 化的收益），
+        # 所以把上次读到的记下来复用。
+        self._profile_hint = ""
         # ⚠️ v3.9.0：把可选依赖注入 rpcbase。
         #
         # `@_safe` 现在住在 rpcbase.py 里（RPC 拆成 mixin 后必须这么做，
@@ -1196,6 +1201,66 @@ class Plugin(
                 return None
         return None
 
+    def _role_from_profile(self, profile):
+        """从 profile 名推断音频方向（v3.9.8）。
+
+        ## 为什么需要这个
+
+        旧代码在两处写死 `"role": "receive"`：
+
+        ```python
+        codec.update({..., "role": "receive", "source": "signal"})
+        codec["role"] = "receive"
+        ```
+
+        真机实测：transport 存在、编码器协商成功（AAC），
+        但 profile 是 `audio-gateway`（方向是 Source）。
+
+        这时 UI 显示「AAC · 接收」，用户会以为
+        「编码器都协商好了，应该有声音」——但实际上没有。
+
+        ## 三种方向
+
+        | role | 含义 | profile 特征 |
+        |---|---|---|
+        | `receive` | Deck 接收音频（当音箱） | 含 `a2dp-sink` |
+        | `send`    | Deck 发送音频（当超级蓝牙） | 含 `a2dp-source` |
+        | `call`    | 通话 profile | 含 `headset` / `hfp` / `hsp` |
+        | `""`      | 推不出（如 `audio-gateway` / `off`） | —— |
+
+        ⚠️ **推不出就返回空串，不要默认成 `receive`。**
+        空串在 UI 上表现为「未知」，这是诚实的；
+        默认成 `receive` 是说谎。
+        """
+        if not profile:
+            return ""
+        if focus is None:
+            return ""
+        try:
+            return (focus.summarize_profile(profile) or {}).get("role", "")
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _cached_profile_hint(self):
+        """从上一次 `status()` 记下的 profile 名推断方向。
+
+        ## 为什么需要缓存
+
+        信号缓存路径（`signal_cache.transport_for`）拿到的只有
+        `codec` / `state` / `volume`，**没有 profile 名**。
+
+        而 profile 名只能靠 `pactl` 拿（一个子进程）。
+        如果为了知道方向而每次都跑 `pactl`，
+        就拿不到 v3.9.0 做的「去 CLI 化」收益。
+
+        所以：上一次 `_read_codec` 走到路径 2（pactl）时把 profile 记下，
+        本次直接用。缓存由 `_read_codec` 负责更新。
+
+        ⚠️ 这是「可能陈旧」的提示，所以只用来填 role，
+        不用来判定 `ready`（那个靠 `a2dp.sink_ready`）。
+        """
+        return getattr(self, "_profile_hint", "") or ""
+
     async def _read_codec(self):
         """读当前编码器 / 链路状态。供 `status()` 并发调用。
 
@@ -1250,15 +1315,25 @@ class Plugin(
                         )
                         if info and info.get("codec"):
                             codec.update({
+                            # ⚠️ v3.9.8 真机缺陷：`role` 写死为 "receive"
+                            #
+                            # 真机实测：transport 存在、编码器协商成功（AAC），
+                            # 但 profile 是 `audio-gateway`（方向是 Source）。
+                            # 这时写死报 "receive" 会让用户以为
+                            # 「编码器都协商好了，应该有声音」。
+                            #
+                            # role 必须从实际 profile 推断，推不出就留空。
                                 "codec": info.get("codec", ""),
                                 "codec_id": info.get("codec_id"),
                                 "state": info.get("state", ""),
                                 "active": info.get("active", False),
                                 "volume_pct": info.get("volume_pct"),
-                                "role": "receive",
-                                "source": "signal",
-                            })
-                            return codec
+                            "role": self._role_from_profile(
+                                (codec.get("profile") or "")
+                                or self._cached_profile_hint()),
+                            "source": "signal",
+                        })
+                        return codec
             except Exception as e:  # noqa: BLE001
                 self._log("Failed to read the codec from the signal cache: %s" % e)
 
@@ -1276,8 +1351,11 @@ class Plugin(
                         "volume_pct": t.get("volume_pct"),
                     })
                     # role 从 profile 名推断，transport 本身不区分收发
+                    # role 从 profile 名推断，transport 本身不区分收发。
+                    # ⚠️ v3.9.8：不能写死 "receive"，否则 profile 是 Source 时会误报。
                     if t.get("active") or t.get("codec"):
-                        codec["role"] = "receive"
+                        codec["role"] = self._role_from_profile(
+                            (codec.get("profile") or "") or self._cached_profile_hint())
             except Exception as e:  # noqa: BLE001
                 self._log("Failed to read MediaTransport1: %s" % e)
 
@@ -1288,6 +1366,8 @@ class Plugin(
                 if prof:
                     info = focus.summarize_profile(prof)
                     codec["profile"] = prof
+                    # 记下 profile 名，供信号缓存路径推断 role（v3.9.8）
+                    self._profile_hint = prof
                     # transport 没给出编码器时才用 profile 名兜底
                     if not codec.get("codec"):
                         codec["codec"] = info.get("codec", "")

@@ -2496,6 +2496,101 @@ def test_a2dp_reason_distinguishes_hopeless_from_negotiating():
               "实际：%s" % hint[:80])
 
 
+def test_codec_role_is_not_hardcoded():
+    """v3.9.8 真机缺陷：`codec.role` 写死为 "receive"。
+
+    ## 真机实测
+
+    ```
+    a2dp : {"ready": false, "profile": "audio-gateway",
+            "available": ["off", "audio-gateway"], "reason": "no-sink-profile"}
+    codec: {"codec": "MPEG-2,4 AAC", "source": "signal", "state": "idle",
+            "codec_id": 2, "role": "receive"}      ← 写死的
+    ```
+
+    transport 存在、编码器协商成功（AAC），但 profile 是
+    `audio-gateway`（方向是 Source）。
+
+    ## 为什么这是缺陷
+
+    UI 显示「AAC · 接收」，用户会以为「编码器都协商好了，
+    应该有声音」——但实际上没有。
+
+    这和 v3.9.6 的背光缺陷、v3.9.7 的 `negotiating` 缺陷同类：
+    **状态报告与硬件实际不一致。**
+    """
+    print("\\ncodec.role 不能写死")
+
+    src = io.open("main.py", encoding="utf-8").read()
+
+    # ---- 1. 不能有写死的 "role": "receive" ----
+    # ⚠️ 必须先剥离注释再断言 ——
+    # 代码里的注释引用了旧写法（为了说明它是个错），
+    # 直接子串匹配会误判。
+    # 这个坑在 WORKING.md 第 27 条记载过：
+    # 「断言文本也出现在附近注释里时，删掉代码后测试仍会通过」。
+    # ⚠️ 必须用 AST 检查，不能用子串匹配 ——
+    # `main.py` 的 **docstring** 里引用了旧写法（为了说明它是错），
+    # 而 docstring 不以 `#` 开头，剥注释也剥不掉。
+    #
+    # 这个坑在 WORKING.md 第 27 条记载过：
+    # 「断言文本也出现在附近注释里时，删掉代码后测试仍会通过。」
+    # 现在遇到的是反向：**注释里的文本让正确代码被判错**。
+    #
+    # 所以改成看 AST：只检查真实的字典键和赋值。
+    import ast as _ast
+
+    tree = _ast.parse(src)
+    hardcoded = []
+
+    for node in _ast.walk(tree):
+        # 形如 {"role": "receive"}
+        if isinstance(node, _ast.Dict):
+            for k, v in zip(node.keys, node.values):
+                if (isinstance(k, _ast.Constant) and k.value == "role"
+                        and isinstance(v, _ast.Constant) and v.value == "receive"):
+                    hardcoded.append("dict literal @ line %d" % node.lineno)
+        # 形如 codec["role"] = "receive"
+        if isinstance(node, _ast.Assign):
+            for tgt in node.targets:
+                if (isinstance(tgt, _ast.Subscript)
+                        and isinstance(tgt.slice, _ast.Constant)
+                        and tgt.slice.value == "role"
+                        and isinstance(node.value, _ast.Constant)
+                        and node.value.value == "receive"):
+                    hardcoded.append("assignment @ line %d" % node.lineno)
+
+    check("代码（AST，不含注释/docstring）里没有写死 role=receive",
+          not hardcoded,
+          "发现 %s" % hardcoded)
+
+    # ---- 2. 必须有从 profile 推断的方法 ----
+    check("有 _role_from_profile 方法",
+          "def _role_from_profile" in src, "")
+    check("用了 focus.summarize_profile",
+          "focus.summarize_profile(profile)" in src, "")
+    check("推不出返回空串，不默认 receive",
+          "if not profile" in src and 'return ""' in src,
+          "推不出就返回空串，不默认 receive")
+
+    # ---- 3. 信号缓存路径也要用它 ----
+    check("信号缓存路径调用了 _role_from_profile",
+          src.count("_role_from_profile(") >= 2,
+          "实际调用 %d 次" % src.count("_role_from_profile("))
+
+    # ---- 4. 缓存提示（避免为了 role 而跑 pactl）----
+    check("有 _cached_profile_hint 方法",
+          "def _cached_profile_hint" in src, "")
+    check("有 _profile_hint 初始化",
+          'self._profile_hint = ""' in src, "")
+    check("路径 2 会更新缓存",
+          "self._profile_hint = prof" in src, "")
+
+    # ---- 5. role 三种取值都要能表达 ----
+    fsrc = io.open("focus.py", encoding="utf-8").read()
+    for role in ('"receive"', '"send"', '"call"'):
+        check("focus.py 能产出 role=%s" % role, role in fsrc, "")
+
 if __name__ == "__main__":
     for fn in (test_parse_kv, test_mac, test_devices, test_info, test_volume,
                test_sink, test_adapter_flags, test_edge, test_wp_config,
@@ -2513,7 +2608,8 @@ if __name__ == "__main__":
                test_transport_summarize_boundaries,
                test_combine_conf_is_absent_when_disabled,
                test_pairing_errors_are_classified,
-               test_a2dp_reason_distinguishes_hopeless_from_negotiating):
+               test_a2dp_reason_distinguishes_hopeless_from_negotiating,
+               test_codec_role_is_not_hardcoded):
         fn()
     print()
     if FAILED:
