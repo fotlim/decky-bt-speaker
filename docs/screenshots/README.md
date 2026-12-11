@@ -21,7 +21,7 @@ of taking a tab of their own.
 
 > 📸 **需要重拍？见 [RECAPTURE.md](RECAPTURE.md)（含完整操作步骤）**
 >
-> ⚠️ **截图与当前代码的差异（v3.9.8）**
+> ⚠️ **截图与当前代码的差异（截至 v3.9.14）**
 >
 > 下面的 JPG 截于 2026-12-08（v3.9.0）。之后的变化：
 >
@@ -29,10 +29,18 @@ of taking a tab of their own.
 >   用于 profile 列表里根本没有 `a2dp-sink` 的情况。之前这种情况会显示
 >   蓝色的「正在协商」（但它永远不会好）。
 > - **v3.9.8**：曲目卡不再显示「接收」当方向推不出时（之前写死报 `receive`）。
+> - **v3.9.11**：音量控件试过两版滑块（v3.9.9 / v3.9.10），真机都不跟手，
+>   已回退为 `−10% / −5% / 静音 / +5% / +10%` 按钮。**外观与 v3.9.0 截图一致**，
+>   但如果你手上的截图是 v3.9.9 或 v3.9.10 截的，那里是滑块。
+> - **v3.9.13**：诊断报告多一行 `Plugin: vX.Y.Z`（在「更多 → 诊断」里）。
+> - **v3.9.14**：`status()` 并行化，纯后端，界面无变化。
 >
 > 截图本身仍然准确反映了布局、配色、字号与分页结构 ——
 > 这些在 v3.9.0 之后没有变化。
-意图找东西的。
+>
+> ⚠️ **`01-qam-play-*.jpg` 那两张更旧，是 v3.8.0 的**，当时有 **5 个分页**
+> （播放 / 设备 / 音质 / 电源 / 更多）。v3.9.0 删掉「电源」页后才是 4 个。
+> **这两张必须重拍**，其余 7 张可以继续用。
 
 ### Play / 播放
 
@@ -95,14 +103,22 @@ Codec preset, latency profile, equalizer presets, AutoEQ import (collapsed).
 |---|---|
 | ![](04-qam-more-en.jpg) | ![](04-qam-more-zh.jpg) |
 
-Screen off, silence auto-disconnect and behavior switches stay visible;
+Screen off lives on the **Play** tab's quick bar (it is a per-session action);
+the silence auto-disconnect slider and the behavior switches stay here;
 diagnostics are collapsible groups.
 
+> ⚠️ These shots show 息屏 inside this tab — that was the v3.9.0 layout.
+> Screen-off has since moved to the Play tab, because using the Deck as a
+> speaker almost always means turning the screen off first.
+>
 > v3.8.1 added a one-line summary under each collapsed group, so you can
 > tell what is inside without opening it.
 
 行为开关常显；音频优化、高级、诊断是可折叠分组。
 
+> ⚠️ 这两张里的「息屏」还在这页 —— 那是 v3.9.0 的布局。
+> 现在息屏已移到**播放页**的快捷栏，因为当音箱用时几乎每次都要先关屏。
+>
 > v3.8.1 给每个折叠组加了一行内容摘要，不展开也能知道里面有什么。
 
 ---
