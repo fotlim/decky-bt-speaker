@@ -1292,6 +1292,46 @@ AVDTP 协商时出现角色歧义，BlueZ 报
 ---
 
 
+### 56. 只查 `state` / `mergeable` 不会告诉你「代码是不是旧的」
+
+**现象**：PR #1206 一直显示 `OPEN` / `MERGEABLE` / 检查通过，
+看起来一切正常。但它的 submodule 指针停在 **v3.8.8**，
+而我已经发到 **v3.9.14** —— 落后 6 个版本。
+
+如果当时合并了，商店里装到的就是 v3.8.8：
+没有 D-Bus 信号优化、没有 codec 修复、没有 `status()` 提速。
+
+**根因**：这三个字段都不包含代码指向：
+
+```bash
+gh pr view N --json state,mergeable,statusCheckRollup   # 坏了
+gh pr view N --json state,mergeable,headRefOid          # 好一点
+gh pr diff N | grep "Subproject commit"                 # 这才是真相
+```
+
+**正确做法**：只要仓库是 submodule 引用，每次发版后都要：
+
+1. 看 `gh pr diff` 里的 `Subproject commit` 是哪个 SHA
+2. 和 `git log origin/main -1` 对一下
+3. 不一致就进 fork 更新 submodule 并推送
+
+> **「可以合并」不等于「合并的是你想发的东西」。**
+> 前者是冲突检查，后者是内容检查 —— 两件不同的事。
+
+### 57. 「设计预览」一旦不跟代码，就变成了假证据
+
+**现象**：`docs/design-preview/qam-play-zh.html` 一直画着音量滑块，
+而 v3.9.11 已经把它回退成按钮。
+
+**为什么比没有预览更糟**：这个目录存在的唯一理由，
+就是「它反映当前代码的视觉设计」。画着已删控件的预览，
+会让人以为那个控件还在 —— 而它已经被真机否决并删除了。
+
+**正确做法**：删改 UI 的版本，必须同步重渲染设计预览。
+
+这一条和 #56 是同一类错误的两个面：
+**都是「某个东西在变，而另一个没跟」**。
+
 ### 54. 静态扫描的「未使用」是提示，不是结论
 
 **现象**：用 AST 扫了一遍导入，报出 12 个「导入但从未引用」。
